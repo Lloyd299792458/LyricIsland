@@ -1,0 +1,486 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3269B9914D2BF3A260CB4DD4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 536BE11354EF3B4FB16A9564 /* Assets.xcassets */; };
+		6D3101049F1DCC3A0AD5953A /* LyricIslandApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0400163D1D212DD926B71257 /* LyricIslandApp.swift */; };
+		CF399B9311999435930995DA /* BackgroundAudioKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98D1153A2F5B714CD1D2B668 /* BackgroundAudioKeeper.swift */; };
+		420123DCF795CD3C6D526C64 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 498A694DADCF74B0C1526BCC /* LiveActivityManager.swift */; };
+		2C8E8039F24392725DEDDBA8 /* LyricEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17F4600E7FD5A86C23F20AFB /* LyricEngine.swift */; };
+		FE8D7CBD2F0941793EC7CFF6 /* PiPLyricController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C8575CB7F613FBD2948AE6C /* PiPLyricController.swift */; };
+		9893B2C60AED747B591E63DD /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 890D92EF449E080063FE06D8 /* ContentView.swift */; };
+		744FC7495844469706BFE1F5 /* LyricAppearanceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E72642DC61D5E188863E12FD /* LyricAppearanceSheet.swift */; };
+		96FD5FEAF8A686A57BC6BA24 /* LyricActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07C4D0E48885B79F68528D1 /* LyricActivityAttributes.swift */; };
+		6B957E4C2149676AE7749910 /* LyricModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CE5A19A6CBC5C1C93ADABD8 /* LyricModels.swift */; };
+		E2828A713AC88E349D582D54 /* SampleLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C81453A8D751BDBD83CDFA7A /* SampleLyrics.swift */; };
+		985D16EF9514A44303148C1C /* SharedLyricStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D99963ABEDB465D9381B40 /* SharedLyricStore.swift */; };
+		1F47E0CFF3ED49A3180EC3E0 /* LyricHomeWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3F5D2ABDEB4F1AAA736E2C /* LyricHomeWidget.swift */; };
+		4AD95794914C87A9668DE20C /* LyricIslandWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A925BCFF9A3D25B55A551520 /* LyricIslandWidgetBundle.swift */; };
+		CE992FA6E2575850B6A7895D /* LyricLiveActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D797A068917BE28A7AB596B5 /* LyricLiveActivityView.swift */; };
+		1BE43BFDC55B8FF4FDFD4A06 /* LyricActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07C4D0E48885B79F68528D1 /* LyricActivityAttributes.swift */; };
+		E40C3E86ACF7CA32061959C9 /* LyricModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CE5A19A6CBC5C1C93ADABD8 /* LyricModels.swift */; };
+		8C97DEF068B3120CA7F8B7A2 /* SampleLyrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C81453A8D751BDBD83CDFA7A /* SampleLyrics.swift */; };
+		A19780B6A3C87A3F20989700 /* SharedLyricStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D99963ABEDB465D9381B40 /* SharedLyricStore.swift */; };
+		2CA79FCF814338890EBEA04A /* LyricIslandWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 01AE95A71645F7C6E88E4697 /* LyricIslandWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		23935A700707809042920CED /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1781F676DEDF5767F3243DB0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CCFF9288EFE114F90295A89D;
+			remoteInfo = LyricIslandWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C3E3DBF83A2927642EE38306 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				2CA79FCF814338890EBEA04A /* LyricIslandWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		536BE11354EF3B4FB16A9564 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		0400163D1D212DD926B71257 /* LyricIslandApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricIslandApp.swift; sourceTree = "<group>"; };
+		98D1153A2F5B714CD1D2B668 /* BackgroundAudioKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundAudioKeeper.swift; sourceTree = "<group>"; };
+		498A694DADCF74B0C1526BCC /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
+		17F4600E7FD5A86C23F20AFB /* LyricEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricEngine.swift; sourceTree = "<group>"; };
+		9C8575CB7F613FBD2948AE6C /* PiPLyricController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiPLyricController.swift; sourceTree = "<group>"; };
+		890D92EF449E080063FE06D8 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		E72642DC61D5E188863E12FD /* LyricAppearanceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricAppearanceSheet.swift; sourceTree = "<group>"; };
+		7A3F5D2ABDEB4F1AAA736E2C /* LyricHomeWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricHomeWidget.swift; sourceTree = "<group>"; };
+		A925BCFF9A3D25B55A551520 /* LyricIslandWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricIslandWidgetBundle.swift; sourceTree = "<group>"; };
+		D797A068917BE28A7AB596B5 /* LyricLiveActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricLiveActivityView.swift; sourceTree = "<group>"; };
+		A07C4D0E48885B79F68528D1 /* LyricActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricActivityAttributes.swift; sourceTree = "<group>"; };
+		7CE5A19A6CBC5C1C93ADABD8 /* LyricModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricModels.swift; sourceTree = "<group>"; };
+		C81453A8D751BDBD83CDFA7A /* SampleLyrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleLyrics.swift; sourceTree = "<group>"; };
+		B1D99963ABEDB465D9381B40 /* SharedLyricStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedLyricStore.swift; sourceTree = "<group>"; };
+		940D3E0D67C68EE1E11205F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		D42E88530C1D0F99BC7D0A74 /* LyricIslandApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LyricIslandApp.entitlements; sourceTree = "<group>"; };
+		1BCEEE9F6433F755BC695563 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FA3E46F066CAC1347134A927 /* LyricIslandWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LyricIslandWidget.entitlements; sourceTree = "<group>"; };
+		73AD16181FDDB7427288C6BD /* LyricIsland.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LyricIsland.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		01AE95A71645F7C6E88E4697 /* LyricIslandWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = LyricIslandWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		07A1AD05F7D7C6BFCDB10022 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		918ECAD9815736B69CBA220C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B9B8DBC97B2054281802674F = {
+			isa = PBXGroup;
+			children = (
+				0E5EA55B00962DCEB3E1F3C6 /* LyricIslandApp */,
+				F41D03081DF718CB770FAE3C /* LyricIslandWidget */,
+				32D37909E93D483633920A81 /* Shared */,
+				5C3301D8292DBACEA69EE035 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5C3301D8292DBACEA69EE035 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				73AD16181FDDB7427288C6BD /* LyricIsland.app */,
+				01AE95A71645F7C6E88E4697 /* LyricIslandWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		0E5EA55B00962DCEB3E1F3C6 /* LyricIslandApp */ = {
+			isa = PBXGroup;
+			children = (
+				0400163D1D212DD926B71257 /* LyricIslandApp.swift */,
+				536BE11354EF3B4FB16A9564 /* Assets.xcassets */,
+				940D3E0D67C68EE1E11205F9 /* Info.plist */,
+				D42E88530C1D0F99BC7D0A74 /* LyricIslandApp.entitlements */,
+				9A112E012B3B489404892381 /* Services */,
+				9B1FFE19B10CF8F1E74CED20 /* Views */,
+			);
+			path = LyricIslandApp;
+			sourceTree = "<group>";
+		};
+		9A112E012B3B489404892381 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				98D1153A2F5B714CD1D2B668 /* BackgroundAudioKeeper.swift */,
+				498A694DADCF74B0C1526BCC /* LiveActivityManager.swift */,
+				17F4600E7FD5A86C23F20AFB /* LyricEngine.swift */,
+				9C8575CB7F613FBD2948AE6C /* PiPLyricController.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		9B1FFE19B10CF8F1E74CED20 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				890D92EF449E080063FE06D8 /* ContentView.swift */,
+				E72642DC61D5E188863E12FD /* LyricAppearanceSheet.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		F41D03081DF718CB770FAE3C /* LyricIslandWidget */ = {
+			isa = PBXGroup;
+			children = (
+				7A3F5D2ABDEB4F1AAA736E2C /* LyricHomeWidget.swift */,
+				A925BCFF9A3D25B55A551520 /* LyricIslandWidgetBundle.swift */,
+				D797A068917BE28A7AB596B5 /* LyricLiveActivityView.swift */,
+				1BCEEE9F6433F755BC695563 /* Info.plist */,
+				FA3E46F066CAC1347134A927 /* LyricIslandWidget.entitlements */,
+			);
+			path = LyricIslandWidget;
+			sourceTree = "<group>";
+		};
+		32D37909E93D483633920A81 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				A07C4D0E48885B79F68528D1 /* LyricActivityAttributes.swift */,
+				7CE5A19A6CBC5C1C93ADABD8 /* LyricModels.swift */,
+				C81453A8D751BDBD83CDFA7A /* SampleLyrics.swift */,
+				B1D99963ABEDB465D9381B40 /* SharedLyricStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		0A1D1B958922F39EFB59FFBA /* LyricIsland */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6F714FA255BBCAE8C893D83E /* Build configuration list for PBXNativeTarget "LyricIsland" */;
+			buildPhases = (
+				3A726B34EDBF293EE21C0635 /* Sources */,
+				07A1AD05F7D7C6BFCDB10022 /* Frameworks */,
+				068ABBD3FCE27411826A7997 /* Resources */,
+				C3E3DBF83A2927642EE38306 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E51652D7AC27D6AEF1153FCC /* PBXTargetDependency */,
+			);
+			name = LyricIsland;
+			productName = LyricIsland;
+			productReference = 73AD16181FDDB7427288C6BD /* LyricIsland.app */;
+			productType = "com.apple.product-type.application";
+		};
+		CCFF9288EFE114F90295A89D /* LyricIslandWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F39BC8C910E4FA22468E2642 /* Build configuration list for PBXNativeTarget "LyricIslandWidget" */;
+			buildPhases = (
+				7F5AB63C30484A5C3020596B /* Sources */,
+				918ECAD9815736B69CBA220C /* Frameworks */,
+				04231E9B0CF97B753C535FFF /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LyricIslandWidget;
+			productName = LyricIslandWidget;
+			productReference = 01AE95A71645F7C6E88E4697 /* LyricIslandWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1781F676DEDF5767F3243DB0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					0A1D1B958922F39EFB59FFBA = {
+						CreatedOnToolsVersion = 15.2;
+					};
+					CCFF9288EFE114F90295A89D = {
+						CreatedOnToolsVersion = 15.2;
+					};
+				};
+			};
+			buildConfigurationList = 6E39CCE14DCF712BA66C9965 /* Build configuration list for PBXProject "LyricIsland" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				zh_CN,
+			);
+			mainGroup = B9B8DBC97B2054281802674F;
+			productRefGroup = 5C3301D8292DBACEA69EE035 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				0A1D1B958922F39EFB59FFBA /* LyricIsland */,
+				CCFF9288EFE114F90295A89D /* LyricIslandWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		068ABBD3FCE27411826A7997 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3269B9914D2BF3A260CB4DD4 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		04231E9B0CF97B753C535FFF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3A726B34EDBF293EE21C0635 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6D3101049F1DCC3A0AD5953A /* LyricIslandApp.swift in Sources */,
+				CF399B9311999435930995DA /* BackgroundAudioKeeper.swift in Sources */,
+				420123DCF795CD3C6D526C64 /* LiveActivityManager.swift in Sources */,
+				2C8E8039F24392725DEDDBA8 /* LyricEngine.swift in Sources */,
+				FE8D7CBD2F0941793EC7CFF6 /* PiPLyricController.swift in Sources */,
+				9893B2C60AED747B591E63DD /* ContentView.swift in Sources */,
+				744FC7495844469706BFE1F5 /* LyricAppearanceSheet.swift in Sources */,
+				96FD5FEAF8A686A57BC6BA24 /* LyricActivityAttributes.swift in Sources */,
+				6B957E4C2149676AE7749910 /* LyricModels.swift in Sources */,
+				E2828A713AC88E349D582D54 /* SampleLyrics.swift in Sources */,
+				985D16EF9514A44303148C1C /* SharedLyricStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7F5AB63C30484A5C3020596B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1F47E0CFF3ED49A3180EC3E0 /* LyricHomeWidget.swift in Sources */,
+				4AD95794914C87A9668DE20C /* LyricIslandWidgetBundle.swift in Sources */,
+				CE992FA6E2575850B6A7895D /* LyricLiveActivityView.swift in Sources */,
+				1BE43BFDC55B8FF4FDFD4A06 /* LyricActivityAttributes.swift in Sources */,
+				E40C3E86ACF7CA32061959C9 /* LyricModels.swift in Sources */,
+				8C97DEF068B3120CA7F8B7A2 /* SampleLyrics.swift in Sources */,
+				A19780B6A3C87A3F20989700 /* SharedLyricStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E51652D7AC27D6AEF1153FCC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CCFF9288EFE114F90295A89D /* LyricIslandWidget */;
+			targetProxy = 23935A700707809042920CED /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		8527A85BCD20B8CC723F155E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		75B88ACA9E321E5F5A85C39C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		D5EBC8A5EE0A355AB3CCEDDF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LyricIslandApp/LyricIslandApp.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LyricIslandApp/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		8AA939EBB1D1435DD4C08AF3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LyricIslandApp/LyricIslandApp.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LyricIslandApp/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		50B5C0C9E199E25EEB321856 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LyricIslandWidget/LyricIslandWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LyricIslandWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		EDFA8C3CCBDA7656B2942D97 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LyricIslandWidget/LyricIslandWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LyricIslandWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		6E39CCE14DCF712BA66C9965 /* Build configuration list for PBXProject "LyricIsland" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8527A85BCD20B8CC723F155E /* Debug */,
+				75B88ACA9E321E5F5A85C39C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		6F714FA255BBCAE8C893D83E /* Build configuration list for PBXNativeTarget "LyricIsland" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D5EBC8A5EE0A355AB3CCEDDF /* Debug */,
+				8AA939EBB1D1435DD4C08AF3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F39BC8C910E4FA22468E2642 /* Build configuration list for PBXNativeTarget "LyricIslandWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				50B5C0C9E199E25EEB321856 /* Debug */,
+				EDFA8C3CCBDA7656B2942D97 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1781F676DEDF5767F3243DB0 /* Project object */;
+}

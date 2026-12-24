@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Xcode / Swift Build Artifacts
+build/
+DerivedData/
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcarchive
+*.xcuserstate
+*.xcuserdatad/
+xcuserdata/
+project.xcworkspace/xcuserdata/
+*.moved-aside
+*.hmap
+*.xccheckout
+*.scm
+
+# Signing & Secrets
+*.p12
+*.mobileprovision
+*.cer
+*.key

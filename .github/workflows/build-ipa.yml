@@ -1,0 +1,27 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build Unsigned IPA
+        run: |
+          chmod +x build_unsigned_ipa.sh
+          ./build_unsigned_ipa.sh
+
+      - name: Upload Unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LyricIsland_unsigned_ipa
+          path: build/LyricIsland_unsigned.ipa

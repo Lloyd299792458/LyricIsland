@@ -1,0 +1,48 @@
+name: LyricIsland
+options:
+  bundleIdPrefix: com.lyricisland
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.2"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+targets:
+  LyricIsland:
+    type: application
+    platform: iOS
+    sources:
+      - path: LyricIslandApp
+      - path: Shared
+    info:
+      path: LyricIslandApp/Info.plist
+    entitlements:
+      path: LyricIslandApp/LyricIslandApp.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lyricisland.app
+        INFOPLIST_FILE: LyricIslandApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LyricIslandApp/LyricIslandApp.entitlements
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+    dependencies:
+      - target: LyricIslandWidget
+        embed: true
+  LyricIslandWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LyricIslandWidget
+      - path: Shared
+    info:
+      path: LyricIslandWidget/Info.plist
+    entitlements:
+      path: LyricIslandWidget/LyricIslandWidget.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lyricisland.app.widget
+        INFOPLIST_FILE: LyricIslandWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LyricIslandWidget/LyricIslandWidget.entitlements
+        SKIP_INSTALL: YES

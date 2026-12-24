@@ -1,7 +1,7 @@
 import Foundation
 
 /// 主 App 与 Widget Extension 之间的实时歌词快照（含完整时间轴用于小组件按秒精准推进）
-public struct SharedLyricSnapshot: Codable, Hashable {
+public struct SharedLyricSnapshot: Codable, Hashable, Sendable {
     /// WidgetKit 默认渲染换帧提前补偿量（秒），抵消系统 1 秒级时间轴量化与换帧延迟
     public static let defaultWidgetLeadTime: TimeInterval = 0.80
 
@@ -17,6 +17,7 @@ public struct SharedLyricSnapshot: Codable, Hashable {
     public var accentColorHex: String
     public var lyricOffset: Double
     public var updatedAt: Date
+    public var lyricsReady: Bool
 
     public init(
         songTitle: String = "灵动歌词",
@@ -30,7 +31,8 @@ public struct SharedLyricSnapshot: Codable, Hashable {
         lines: [LyricLine] = [],
         accentColorHex: String = "#38BDF8",
         lyricOffset: Double = 0.0,
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        lyricsReady: Bool = true
     ) {
         self.songTitle = songTitle
         self.artist = artist
@@ -44,11 +46,12 @@ public struct SharedLyricSnapshot: Codable, Hashable {
         self.accentColorHex = accentColorHex
         self.lyricOffset = lyricOffset.isFinite ? lyricOffset : 0.0
         self.updatedAt = updatedAt
+        self.lyricsReady = lyricsReady
     }
 
     private enum CodingKeys: String, CodingKey {
         case songTitle, artist, currentLine, nextLine, isPlaying, progress, duration
-        case playbackStartDate, lines, accentColorHex, lyricOffset, updatedAt
+        case playbackStartDate, lines, accentColorHex, lyricOffset, updatedAt, lyricsReady
     }
 
     public init(from decoder: Decoder) throws {
@@ -68,6 +71,7 @@ public struct SharedLyricSnapshot: Codable, Hashable {
         let rawOff = try c.decodeIfPresent(Double.self, forKey: .lyricOffset) ?? 0
         self.lyricOffset = rawOff.isFinite ? rawOff : 0
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.lyricsReady = try c.decodeIfPresent(Bool.self, forKey: .lyricsReady) ?? true
     }
 
     /// 根据指定时刻、playbackStartDate 与提前补偿量推算该时刻对应的歌词、下一句与进度
@@ -81,12 +85,19 @@ public struct SharedLyricSnapshot: Codable, Hashable {
             copy.lines = []
         }
 
-        guard isPlaying, let startDate = playbackStartDate, !lines.isEmpty else {
+        guard isPlaying, let startDate = playbackStartDate else {
             return copy
         }
 
         let safeDuration = (duration.isFinite && duration > 0) ? duration : 180.0
         let rawElapsed = max(0, date.timeIntervalSince(startDate))
+        copy.progress = min(max(rawElapsed / safeDuration, 0.0), 1.0)
+
+        // 搜索中或单行占位（未匹配到歌词 / 纯音乐）时保留当前提示文案，不抹掉 nextLine
+        guard lyricsReady, lines.count > 1 else {
+            return copy
+        }
+
         let lyricElapsed = max(0, rawElapsed + lyricOffset + leadTime)
 
         var matchedIndex = 0
@@ -100,7 +111,6 @@ public struct SharedLyricSnapshot: Codable, Hashable {
 
         copy.currentLine = lines[matchedIndex].text
         copy.nextLine = (matchedIndex + 1 < lines.count) ? lines[matchedIndex + 1].text : ""
-        copy.progress = min(max(rawElapsed / safeDuration, 0.0), 1.0)
         return copy
     }
 }

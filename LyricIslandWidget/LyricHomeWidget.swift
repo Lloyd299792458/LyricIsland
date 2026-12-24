@@ -19,7 +19,7 @@ struct NextLyricLineIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         SharedLyricStore.postCommand("nextTrack")
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        try? await Task.sleep(nanoseconds: 500_000_000)
         return .result()
     }
 }
@@ -48,10 +48,35 @@ struct LyricWidgetProvider: TimelineProvider {
         let leadTime = SharedLyricSnapshot.defaultWidgetLeadTime
         let currentEntrySnapshot = base.resolved(at: now, leadTime: leadTime, strippingLines: true)
 
+        // 切歌瞬间歌词尚在异步搜索：设置短周期自刷新兜底，避免停留在“正在匹配”直到曲末
+        if !base.lyricsReady {
+            let entry = LyricWidgetEntry(date: now, snapshot: currentEntrySnapshot)
+            let retryInterval: TimeInterval = now.timeIntervalSince(base.updatedAt) < 30 ? 3.5 : 900
+            completion(Timeline(entries: [entry], policy: .after(now.addingTimeInterval(retryInterval))))
+            return
+        }
+
         guard base.isPlaying, let startDate = base.playbackStartDate, !base.lines.isEmpty else {
             let entry = LyricWidgetEntry(date: now, snapshot: currentEntrySnapshot)
-            let nextRefresh = now.addingTimeInterval(900)
-            completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+            completion(Timeline(entries: [entry], policy: .after(now.addingTimeInterval(900))))
+            return
+        }
+
+        let dur = (base.duration.isFinite && base.duration > 1.0) ? base.duration : 180.0
+        let songEndDate = startDate.addingTimeInterval(dur)
+
+        // 单行占位（未匹配到歌词 / 纯音乐）：无需生成逐句节点，曲末自动刷新衔接下一首
+        if base.lines.count <= 1 {
+            let entry = LyricWidgetEntry(date: now, snapshot: currentEntrySnapshot)
+            let nextDate: Date
+            if songEndDate > now.addingTimeInterval(0.5) {
+                nextDate = songEndDate.addingTimeInterval(0.8)
+            } else if now.timeIntervalSince(songEndDate) < 15 {
+                nextDate = now.addingTimeInterval(4)
+            } else {
+                nextDate = now.addingTimeInterval(30)
+            }
+            completion(Timeline(entries: [entry], policy: .after(nextDate)))
             return
         }
 
@@ -59,8 +84,8 @@ struct LyricWidgetProvider: TimelineProvider {
             LyricWidgetEntry(date: now, snapshot: currentEntrySnapshot)
         ]
 
-        let dur = (base.duration.isFinite && base.duration > 1.0) ? base.duration : 180.0
-        let maxEntries = 65
+        // 单次时间轴最多容纳 100 句（绝大部分歌曲整首一次跑完，避免曲中刷新消耗系统配额）
+        let maxEntries = 100
         var hasMoreFutureLines = false
 
         // 提前 leadTime + lyricOffset 触发每个时间节点，抵消 iOS WidgetKit 换帧与 1 秒边界量化延迟
@@ -68,8 +93,8 @@ struct LyricWidgetProvider: TimelineProvider {
         var lastFireDate = now
 
         for (idx, line) in base.lines.enumerated() {
-            let rawFireDate = startDate.addingTimeInterval(max(0, line.timestamp - totalLead))
-            // 修复：不能跳过 (now, now+0.15] 区间内的即将播放行，否则整句会被直接漏掉！
+            let rawFireDate = startDate.addingTimeInterval(line.timestamp - totalLead)
+            // 不能跳过 (now, now+0.15] 区间内的即将播放行，否则整句会被直接漏掉
             guard rawFireDate > now else { continue }
 
             // 合并间距 < 0.35s 的词曲元数据连发节点，避免触发 chronod 合并丢帧
@@ -102,9 +127,10 @@ struct LyricWidgetProvider: TimelineProvider {
             completion(Timeline(entries: entries, policy: .atEnd))
         } else {
             // 歌曲结束瞬间立即请求刷新时间轴，无缝衔接自动切歌后的下一首歌词
-            let songEndDate = startDate.addingTimeInterval(dur)
             if songEndDate > now.addingTimeInterval(0.5) {
                 completion(Timeline(entries: entries, policy: .after(songEndDate.addingTimeInterval(0.8))))
+            } else if now.timeIntervalSince(songEndDate) < 15 {
+                completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(4))))
             } else {
                 completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(15))))
             }
@@ -248,13 +274,11 @@ struct LyricHomeWidgetEntryView: View {
                 .lineLimit(2)
                 .contentTransition(.identity)
 
-            if !entry.snapshot.nextLine.isEmpty {
-                Text(entry.snapshot.nextLine)
-                    .font(.caption)
-                    .foregroundStyle(accent.opacity(0.9))
-                    .lineLimit(1)
-                    .contentTransition(.identity)
-            }
+            Text(entry.snapshot.nextLine.isEmpty ? " " : entry.snapshot.nextLine)
+                .font(.caption)
+                .foregroundStyle(accent.opacity(0.9))
+                .lineLimit(1)
+                .contentTransition(.identity)
 
             widgetProgressBar
         }

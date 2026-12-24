@@ -1,5 +1,6 @@
 import AVFoundation
 import Combine
+import CryptoKit
 import Foundation
 import MediaPlayer
 import UIKit
@@ -20,11 +21,34 @@ struct LocalAudioTrack: Identifiable, Hashable {
     let duration: TimeInterval
 }
 
-/// 核心引擎：支持 Apple Music 实时联动 + 本地 MP3/M4A 真实音频播放 + 零延迟提前补偿 + 自动切歌预加载
+/// 系统单调时钟：设备休眠期间同样递增，且不受用户修改系统时间影响
+fileprivate func lyricMonotonicNow() -> TimeInterval {
+    TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
+}
+
+/// 核心引擎
+///
+/// 时间驱动架构：
+/// - 歌词进度完全由「本地单调时钟」驱动（10Hz 计算，零 IPC 开销），系统播放器只负责每 0.5s 校准一次。
+///   即使 `systemMusicPlayer.currentPlaybackTime` 在后台卡在旧值，歌词也会继续按真实时间推进，绝不冻结。
+/// - 切歌识别基于稳定的「歌名 + 歌手」身份，并对切歌瞬间的短暂暂停做 0.6s 防抖。
+/// - 搜词在后台线程并行竞速多个歌词源，结果写入内存 + 磁盘缓存。
 @MainActor
 final class LyricEngine: NSObject, ObservableObject {
-    /// 灵动岛 ActivityKit XPC + SpringBoard 渲染流水线默认提前补偿量（秒）
+    enum WidgetReloadKind {
+        case skip
+        case deferredPlaceholder
+        case normal
+        case important
+        case immediate
+    }
+
     private static let liveActivityLeadTime: TimeInterval = 0.72
+    private static let appLeadTime: TimeInterval = 0.10
+    private static let systemSyncInterval: TimeInterval = 0.5
+    private static let pauseDebounce: TimeInterval = 0.6
+    private static let appearanceStorageKey = "lyric_island_appearance_v1"
+    private static let widgetKind = "LyricHomeWidget"
 
     @Published var sourceMode: LyricSourceMode = .appleMusic
     @Published var currentSong: SongMetadata = SongMetadata(title: "未在播放", artist: "打开 Apple Music 或导入本地 MP3", duration: 1)
@@ -47,39 +71,59 @@ final class LyricEngine: NSObject, ObservableObject {
     private var localAudioPlayer: AVAudioPlayer?
     private var dispatchTimer: DispatchSourceTimer?
     private let timerQueue = DispatchQueue(label: "com.lyricisland.engine.timer", qos: .userInteractive)
+    private let snapshotQueue = DispatchQueue(label: "com.lyricisland.engine.snapshot", qos: .utility)
 
-    // 双时间基准：App 内滚动列表 vs 灵动岛提前补偿
+    // MARK: 本地播放时钟
+    private var clockAnchorUptime: TimeInterval = lyricMonotonicNow()
+    private var clockAnchorSongTime: TimeInterval = 0
+    private var clockRunning: Bool = false
+
+    // MARK: 系统播放器校准状态
+    private var lastSystemSyncUptime: TimeInterval = 0
+    private var systemSyncSuppressedUntil: TimeInterval = 0
+    private var lastRawSystemTime: TimeInterval = -1
+    private var previousTrackClockTime: TimeInterval = 0
+    private var previousTrackDuration: TimeInterval = 0
+    private var trackChangeUptime: TimeInterval = 0
+    private var notPlayingSinceUptime: TimeInterval?
+    private var nilItemSinceUptime: TimeInterval?
+    private var currentItemIdentity: String = ""
+    private var followUpSyncTask: Task<Void, Never>?
+
+    // MARK: 歌词加载状态
+    private var lyricsRequestID = UUID()
+    private var lyricFetchTask: Task<Void, Never>?
+    private var lyricsReady: Bool = true
+    private var placeholderNextLine: String?
+    private var currentLyricsKey: String = ""
+    private var currentLyricsAliasKey: String?
+    private var itemLyricsKey: String = ""
+    private var lyricMemoryCache: [String: [LyricLine]] = [:]
+    private var prefetchedNextTrackKey: String = ""
+
+    // MARK: 行索引（App 列表 vs 灵动岛提前补偿）
     private var lastSyncedLineIndex: Int = -1
     private var islandLineIndex: Int = 0
     private var lastSyncedIslandLineIndex: Int = -1
 
-    private var lastTrackedSongKey: String = ""
-    private var lastNowPlayingIndex: Int = NSNotFound
-    private var nilNowPlayingSince: Date?
-    private var prefetchedNextTrackKey: String = ""
+    // MARK: 小组件同步
+    private var widgetReloadTask: Task<Void, Never>?
+    private var widgetConfirmTask: Task<Void, Never>?
+    private var lastWidgetReloadUptime: TimeInterval = 0
+    private var lastReloadedWidgetStartDate: Date?
+    private var lastSnapshotSaveUptime: TimeInterval = 0
 
-    private var lyricCache: [String: [LyricLine]] = [:]
-    private var lyricFetchTask: Task<Void, Never>?
-    private var pendingWidgetFallbackTask: Task<Void, Never>?
-    private var delayedPollTasks: [Task<Void, Never>] = []
+    // MARK: 看门狗
+    private var lastCommandPollUptime: TimeInterval = 0
+    private var lastWatchdogUptime: TimeInterval = 0
+
     private var cancellables = Set<AnyCancellable>()
     private var notificationObservers: [NSObjectProtocol] = []
     private var hasStartedSystemMusicNotifications = false
 
-    private var lastPollWallDate: Date = Date()
-    private var lastWidgetReloadDate: Date = .distantPast
-    private var lastWidgetReloadKey: String = ""
-    /// 本地单调平滑时钟锚点，消除 Apple Music systemMusicPlayer.currentPlaybackTime 后台 IPC 缓存停顿造成的顿挫延迟
-    private var playbackAnchorWallDate: Date?
-    private var playbackAnchorSongTime: TimeInterval = 0
-    private var lastRawSystemTime: TimeInterval = -1
-    private var lastRawSystemTimeAdvancedAt: Date = .distantPast
-    /// 记录最近一次下发给小组件的 playbackStartDate，用于检测流媒体缓冲造成的累计漂移并自动重校准
-    private var lastReloadedWidgetStartDate: Date?
-
-    private static let appearanceStorageKey = "lyric_island_appearance_v1"
-
     var onLyricChanged: ((String, String, Bool, LyricAppearance) -> Void)?
+
+    // MARK: - 派生状态
 
     var currentLineText: String {
         guard lines.indices.contains(currentLineIndex) else {
@@ -89,6 +133,9 @@ final class LyricEngine: NSObject, ObservableObject {
     }
 
     var nextLineText: String {
+        if let placeholder = placeholderNextLine, lines.count <= 1 {
+            return placeholder
+        }
         let nextIndex = currentLineIndex + 1
         guard lines.indices.contains(nextIndex) else { return "" }
         return lines[nextIndex].text
@@ -102,6 +149,9 @@ final class LyricEngine: NSObject, ObservableObject {
     }
 
     private var islandNextLineText: String {
+        if let placeholder = placeholderNextLine, lines.count <= 1 {
+            return placeholder
+        }
         let nextIndex = islandLineIndex + 1
         guard lines.indices.contains(nextIndex) else { return "" }
         return lines[nextIndex].text
@@ -111,6 +161,12 @@ final class LyricEngine: NSObject, ObservableObject {
         guard currentSong.duration.isFinite, currentSong.duration > 0, currentTime.isFinite else { return 0 }
         return min(max(currentTime / currentSong.duration, 0), 1)
     }
+
+    private var safeDuration: TimeInterval {
+        (currentSong.duration.isFinite && currentSong.duration > 0) ? currentSong.duration : 180
+    }
+
+    // MARK: - 生命周期
 
     override init() {
         self.appearance = Self.loadAppearance()
@@ -122,17 +178,20 @@ final class LyricEngine: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
+        liveActivityManager.stateProvider = { [weak self] in
+            self?.makeActivityState()
+        }
+
         loadLocalMusicLibrary()
         setupAppLifecycleObservers()
         setupWidgetDarwinCommandObserver()
 
-        // 若重启时自动接管了仍在运行的灵动岛，立即启动后台保活与高精度计时器
         if liveActivityManager.isActive && sourceMode == .appleMusic {
             backgroundKeeper.ensureActive()
             startTimerIfNeeded()
         }
 
-        syncToSharedStoreAndWidget(forceWidgetReload: false)
+        saveSnapshot()
     }
 
     deinit {
@@ -153,6 +212,21 @@ final class LyricEngine: NSObject, ObservableObject {
         startTimerIfNeeded()
     }
 
+    // MARK: - 本地播放时钟
+
+    private func clockTime() -> TimeInterval {
+        let raw = clockRunning
+            ? clockAnchorSongTime + (lyricMonotonicNow() - clockAnchorUptime)
+            : clockAnchorSongTime
+        return min(max(0, raw), safeDuration)
+    }
+
+    private func setClock(_ songTime: TimeInterval, running: Bool) {
+        clockAnchorUptime = lyricMonotonicNow()
+        clockAnchorSongTime = songTime.isFinite ? max(0, songTime) : 0
+        clockRunning = running
+    }
+
     // MARK: - 外观持久化
 
     private static func loadAppearance() -> LyricAppearance {
@@ -169,7 +243,7 @@ final class LyricEngine: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - 生命周期与跨进程通知
+    // MARK: - App 生命周期与跨进程通知
 
     private func setupAppLifecycleObservers() {
         let center = NotificationCenter.default
@@ -186,7 +260,8 @@ final class LyricEngine: NSObject, ObservableObject {
                         self.backgroundKeeper.ensureActive()
                         self.startTimerIfNeeded()
                     }
-                    self.pushUpdate(force: true)
+                    // 前台最后一刻立即刷新（无后台配额限制，不等待防抖延时）
+                    self.pushUpdate(force: true, widgetReload: .immediate)
                 }
             }
         )
@@ -204,9 +279,23 @@ final class LyricEngine: NSObject, ObservableObject {
                         if self.liveActivityManager.isActive || self.isPlaying {
                             self.backgroundKeeper.ensureActive()
                         }
-                        self.pollAppleMusic()
+                        self.syncWithSystemPlayer(ignoreSuppression: true)
                     }
-                    self.pushUpdate(force: true)
+                    self.pushUpdate(force: true, widgetReload: .immediate)
+                }
+            }
+        )
+
+        notificationObservers.append(
+            center.addObserver(
+                forName: AVAudioSession.mediaServicesWereResetNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.sourceMode == .appleMusic else { return }
+                    self.syncWithSystemPlayer(ignoreSuppression: true)
+                    self.scheduleFollowUpSyncs(ignoreSuppression: true)
                 }
             }
         )
@@ -251,8 +340,8 @@ final class LyricEngine: NSObject, ObservableObject {
             ) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.sourceMode == .appleMusic else { return }
-                    self.pollAppleMusic()
-                    self.scheduleFollowUpAppleMusicPolls()
+                    self.syncWithSystemPlayer(ignoreSuppression: true)
+                    self.scheduleFollowUpSyncs(ignoreSuppression: true)
                 }
             }
         )
@@ -264,26 +353,28 @@ final class LyricEngine: NSObject, ObservableObject {
             ) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.sourceMode == .appleMusic else { return }
-                    self.pollAppleMusic()
-                    self.scheduleFollowUpAppleMusicPolls()
+                    self.syncWithSystemPlayer(ignoreSuppression: false)
+                    self.scheduleFollowUpSyncs(ignoreSuppression: false)
                 }
             }
         )
     }
 
-    /// Apple Music 自动切歌时 `nowPlayingItem` 常滞后 0.3s-1.5s 才同步，追加多点补检确保 100% 捕获新歌
-    private func scheduleFollowUpAppleMusicPolls() {
-        for t in delayedPollTasks { t.cancel() }
-        delayedPollTasks.removeAll()
-
-        let delays: [UInt64] = [300_000_000, 900_000_000, 1_800_000_000]
-        for ns in delays {
-            let task = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: ns)
+    /// Apple Music 切歌时 `nowPlayingItem` 常滞后 0.3s~1.5s 才同步，追加多点补检确保捕获新歌
+    private func scheduleFollowUpSyncs(
+        delays: [TimeInterval] = [0.3, 0.9, 1.8],
+        ignoreSuppression: Bool
+    ) {
+        followUpSyncTask?.cancel()
+        followUpSyncTask = Task { @MainActor [weak self] in
+            var elapsed: TimeInterval = 0
+            for delay in delays {
+                let wait = max(0, delay - elapsed)
+                elapsed = delay
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 guard !Task.isCancelled, let self, self.sourceMode == .appleMusic else { return }
-                self.pollAppleMusic()
+                self.syncWithSystemPlayer(ignoreSuppression: ignoreSuppression)
             }
-            delayedPollTasks.append(task)
         }
     }
 
@@ -358,17 +449,24 @@ final class LyricEngine: NSObject, ObservableObject {
 
     func switchMode(_ mode: LyricSourceMode) {
         lyricFetchTask?.cancel()
-        pendingWidgetFallbackTask?.cancel()
+        lyricsRequestID = UUID()
+        followUpSyncTask?.cancel()
         sourceMode = mode
-        lastTrackedSongKey = ""
-        lastNowPlayingIndex = NSNotFound
+        currentItemIdentity = ""
+        itemLyricsKey = ""
         lastSyncedLineIndex = -1
         lastSyncedIslandLineIndex = -1
+        notPlayingSinceUptime = nil
+        nilItemSinceUptime = nil
 
         if mode == .appleMusic {
             localAudioPlayer?.pause()
             configureRemoteCommands(enabled: false)
             isPlaying = false
+            setClock(0, running: false)
+            currentTime = 0
+            lyricsReady = true
+            placeholderNextLine = nil
             lines = [LyricLine(timestamp: 0, text: "正在读取 Apple Music 当前播放...")]
             currentLineIndex = 0
             islandLineIndex = 0
@@ -386,15 +484,26 @@ final class LyricEngine: NSObject, ObservableObject {
             } else if let first = localTracks.first {
                 playLocalTrack(first, autoPlay: false)
             } else {
-                currentSong = SongMetadata(title: "本地曲库为空", artist: "点击右上角导入 MP3 / M4A", duration: 1)
-                lines = [LyricLine(timestamp: 0, text: "点击右上角「导入音乐」选择手机里的 MP3 / M4A 文件")]
-                currentTime = 0
-                currentLineIndex = 0
-                islandLineIndex = 0
-                statusBanner = "支持从「文件」App 导入 MP3 / M4A / WAV / FLAC"
-                pushUpdate(force: true)
+                showEmptyLocalLibrary()
             }
         }
+    }
+
+    private func showEmptyLocalLibrary() {
+        currentSong = SongMetadata(title: "本地曲库为空", artist: "点击右上角导入 MP3 / M4A", duration: 1)
+        isPlaying = false
+        setClock(0, running: false)
+        currentTime = 0
+        lyricsReady = true
+        placeholderNextLine = nil
+        lines = [LyricLine(timestamp: 0, text: "点击右上角「导入音乐」选择手机里的 MP3 / M4A 文件")]
+        currentLineIndex = 0
+        islandLineIndex = 0
+        lastSyncedLineIndex = -1
+        lastSyncedIslandLineIndex = -1
+        statusBanner = "支持从「文件」App 导入 MP3 / M4A / WAV / FLAC"
+        updateNowPlayingInfo()
+        pushUpdate(force: true)
     }
 
     // MARK: - 播放控制
@@ -402,51 +511,55 @@ final class LyricEngine: NSObject, ObservableObject {
     func togglePlay() {
         if sourceMode == .appleMusic {
             let player = MPMusicPlayerController.systemMusicPlayer
+            let position = clockTime()
             if player.playbackState == .playing {
                 player.pause()
                 isPlaying = false
+                setClock(position, running: false)
             } else {
                 player.play()
                 isPlaying = true
+                setClock(position, running: true)
                 backgroundKeeper.ensureActive()
             }
+            notPlayingSinceUptime = nil
+            // 系统播放状态需要几百毫秒才同步，期间忽略校准，避免状态来回闪烁
+            systemSyncSuppressedUntil = lyricMonotonicNow() + 0.9
+            currentTime = clockTime()
             startTimerIfNeeded()
             pushUpdate(force: true)
             return
         }
 
-        if localAudioPlayer == nil {
+        guard let player = localAudioPlayer else {
             if let track = activeLocalTrack ?? localTracks.first {
                 playLocalTrack(track, autoPlay: true)
             }
             return
         }
 
-        if let player = localAudioPlayer {
-            if player.isPlaying {
-                player.pause()
-                isPlaying = false
-            } else {
-                configurePlaybackAudioSession()
-                player.play()
-                isPlaying = true
-                startTimerIfNeeded()
-            }
-            updateNowPlayingInfo()
-            pushUpdate(force: true)
+        if player.isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            configurePlaybackAudioSession()
+            player.play()
+            isPlaying = true
+            startTimerIfNeeded()
         }
+        setClock(player.currentTime, running: isPlaying)
+        updateNowPlayingInfo()
+        pushUpdate(force: true)
     }
 
     func seek(to time: TimeInterval) {
-        let safeDuration = (currentSong.duration.isFinite && currentSong.duration > 0) ? currentSong.duration : 1
         let clamped = time.isFinite ? min(max(time, 0), safeDuration) : 0
         currentTime = clamped
-        playbackAnchorWallDate = isPlaying ? Date() : nil
-        playbackAnchorSongTime = clamped
+        setClock(clamped, running: isPlaying)
         lastRawSystemTime = clamped
-        lastRawSystemTimeAdvancedAt = Date()
         if sourceMode == .appleMusic {
             MPMusicPlayerController.systemMusicPlayer.currentPlaybackTime = clamped
+            systemSyncSuppressedUntil = lyricMonotonicNow() + 1.0
         } else {
             localAudioPlayer?.currentTime = clamped
             updateNowPlayingInfo()
@@ -463,7 +576,7 @@ final class LyricEngine: NSObject, ObservableObject {
     func playPreviousTrack() {
         if sourceMode == .appleMusic {
             MPMusicPlayerController.systemMusicPlayer.skipToPreviousItem()
-            scheduleFollowUpAppleMusicPolls()
+            scheduleFollowUpSyncs(delays: [0.15, 0.5, 1.0, 2.0], ignoreSuppression: true)
             return
         }
         guard !localTracks.isEmpty else { return }
@@ -478,7 +591,7 @@ final class LyricEngine: NSObject, ObservableObject {
     func playNextTrack() {
         if sourceMode == .appleMusic {
             MPMusicPlayerController.systemMusicPlayer.skipToNextItem()
-            scheduleFollowUpAppleMusicPolls()
+            scheduleFollowUpSyncs(delays: [0.15, 0.5, 1.0, 2.0], ignoreSuppression: true)
             return
         }
         guard !localTracks.isEmpty else { return }
@@ -497,7 +610,6 @@ final class LyricEngine: NSObject, ObservableObject {
             ensureBackgroundActive()
             updateLineIndices(suppressPush: true)
             liveActivityManager.start(song: currentSong, state: makeActivityState())
-            pushUpdate(force: true)
         }
     }
 
@@ -571,6 +683,8 @@ final class LyricEngine: NSObject, ObservableObject {
             localAudioPlayer = nil
             activeLocalTrack = nil
             isPlaying = false
+            lyricFetchTask?.cancel()
+            lyricsRequestID = UUID()
         }
         try? FileManager.default.removeItem(at: track.fileURL)
         loadLocalMusicLibrary()
@@ -579,15 +693,9 @@ final class LyricEngine: NSObject, ObservableObject {
             if let next = localTracks.first {
                 playLocalTrack(next, autoPlay: false)
             } else {
-                currentSong = SongMetadata(title: "本地曲库为空", artist: "点击右上角导入 MP3 / M4A", duration: 1)
-                lines = [LyricLine(timestamp: 0, text: "点击右上角「导入音乐」选择手机里的 MP3 / M4A 文件")]
-                currentTime = 0
-                currentLineIndex = 0
-                islandLineIndex = 0
-                lastSyncedLineIndex = -1
-                lastSyncedIslandLineIndex = -1
-                updateNowPlayingInfo()
-                pushUpdate(force: true)
+                currentItemIdentity = ""
+                itemLyricsKey = ""
+                showEmptyLocalLibrary()
             }
         }
     }
@@ -597,7 +705,7 @@ final class LyricEngine: NSObject, ObservableObject {
         backgroundKeeper.stop()
         configurePlaybackAudioSession()
         configureRemoteCommands(enabled: true)
-        pendingWidgetFallbackTask?.cancel()
+        followUpSyncTask?.cancel()
 
         do {
             let player = try AVAudioPlayer(contentsOf: track.fileURL)
@@ -609,12 +717,9 @@ final class LyricEngine: NSObject, ObservableObject {
 
             let duration = max(player.duration, track.duration, 1)
             currentSong = SongMetadata(title: track.title, artist: track.artist, duration: duration)
+            currentItemIdentity = "local|\(track.id)"
+            itemLyricsKey = Self.lyricCacheKey(title: track.title, artist: track.artist)
             currentTime = 0
-            currentLineIndex = 0
-            islandLineIndex = 0
-            lastSyncedLineIndex = -1
-            lastSyncedIslandLineIndex = -1
-            lastTrackedSongKey = "local|\(track.id)|\(track.title)|\(track.artist)"
 
             if autoPlay {
                 player.play()
@@ -623,55 +728,32 @@ final class LyricEngine: NSObject, ObservableObject {
             } else {
                 isPlaying = false
             }
+            setClock(0, running: autoPlay)
 
-            // 1) 优先检查同目录同名 .lrc 文件
+            // 1) 同目录同名 .lrc 文件优先
             let sidecarLRC = track.fileURL.deletingPathExtension().appendingPathExtension("lrc")
             if let raw = try? String(contentsOf: sidecarLRC, encoding: .utf8) {
                 let parsed = LRCParser.parse(raw)
                 if !parsed.isEmpty {
-                    lines = parsed
-                    statusBanner = "已加载本地同名 LRC 歌词（共 \(parsed.count) 行）"
+                    lyricFetchTask?.cancel()
+                    lyricsRequestID = UUID()
+                    currentLyricsKey = itemLyricsKey
+                    currentLyricsAliasKey = nil
                     updateNowPlayingInfo()
-                    updateLineIndices(suppressPush: true)
-                    pushUpdate(force: true)
+                    applyResolvedLyrics(parsed, banner: "已加载本地同名 LRC 歌词（共 \(parsed.count) 行）")
                     return
                 }
             }
 
-            // 2) 若缓存已有（例如已提前预加载），0ms 立即生效！
-            let cacheKey = Self.lyricCacheKey(title: track.title, artist: track.artist)
-            if let cached = lyricCache[cacheKey], !cached.isEmpty {
-                lines = cached
-                let widgetHint = SharedLyricStore.isAppGroupAvailable ? "" : " · 未检测到AppGroup"
-                statusBanner = "已同步歌词（缓存，\(cached.count)行）\(widgetHint)"
-                updateNowPlayingInfo()
-                updateLineIndices(suppressPush: true)
-                pushUpdate(force: true)
-                return
-            }
-
-            // 3) 立即更新灵动岛展示新歌名，但先不浪费小组件刷新配额，等歌词搜到后一次性刷新小组件
-            lines = [LyricLine(timestamp: 0, text: "正在为《\(track.title)》匹配同步歌词...")]
+            // 2) 缓存 / 网络
             updateNowPlayingInfo()
-            pushUpdate(force: true, reloadWidget: false)
-            scheduleWidgetFallbackReload()
-
-            let expectedKey = lastTrackedSongKey
-            lyricFetchTask?.cancel()
-            lyricFetchTask = Task {
-                await fetchSyncedLyricsWithBackgroundProtection(
-                    title: track.title,
-                    artist: track.artist,
-                    duration: duration,
-                    expectedSongKey: expectedKey
-                )
-            }
+            startLyricsLoad(title: track.title, artist: track.artist, duration: duration)
         } catch {
             statusBanner = "无法播放该音频文件: \(error.localizedDescription)"
         }
     }
 
-    /// 歌曲结束前 15 秒静默预加载下一首本地曲目的歌词，自动切歌时 0ms 无缝换词
+    /// 曲末前 15 秒静默预加载下一首本地曲目的歌词，自动切歌时 0ms 换词
     private func prefetchNextLocalTrackLyricsIfNeeded() {
         guard sourceMode == .localMusic,
               isPlaying,
@@ -685,58 +767,57 @@ final class LyricEngine: NSObject, ObservableObject {
 
         let next = localTracks[(idx + 1) % localTracks.count]
         let cacheKey = Self.lyricCacheKey(title: next.title, artist: next.artist)
-        guard prefetchedNextTrackKey != cacheKey, lyricCache[cacheKey] == nil else { return }
+        guard prefetchedNextTrackKey != cacheKey, lyricMemoryCache[cacheKey] == nil else { return }
         prefetchedNextTrackKey = cacheKey
 
-        // 若本地已有同名 .lrc 无需网络请求
         let sidecarLRC = next.fileURL.deletingPathExtension().appendingPathExtension("lrc")
         if FileManager.default.fileExists(atPath: sidecarLRC.path) { return }
 
-        Task {
-            if let fetched = await resolveLyricsFromAllSources(title: next.title, artist: next.artist, duration: next.duration) {
-                self.lyricCache[cacheKey] = fetched
+        let title = next.title
+        let artist = next.artist
+        let duration = next.duration
+        Task { [weak self] in
+            var resolved = await LyricDiskCache.load(key: cacheKey)
+            if resolved == nil, let result = await LyricSearchService.search(title: title, artist: artist, duration: duration) {
+                resolved = result.lines
+                LyricDiskCache.save(result.lines, key: cacheKey)
             }
+            guard let self, let resolved else { return }
+            self.lyricMemoryCache[cacheKey] = resolved
         }
     }
 
     func importManualLRC(text: String) {
         let parsed = LRCParser.parse(text)
         guard !parsed.isEmpty else { return }
-        lines = parsed
-        lastSyncedLineIndex = -1
-        lastSyncedIslandLineIndex = -1
-        statusBanner = "已手动导入 LRC 歌词（共 \(parsed.count) 行）"
-        updateLineIndices(suppressPush: true)
-        pushUpdate(force: true)
+        lyricFetchTask?.cancel()
+        lyricsRequestID = UUID()
+
+        // 记住手动导入的歌词：下次播放同一首歌直接使用
+        let key = itemLyricsKey.isEmpty ? currentLyricsKey : itemLyricsKey
+        if !key.isEmpty {
+            lyricMemoryCache[key] = parsed
+            LyricDiskCache.save(parsed, key: key)
+        }
+        applyResolvedLyrics(parsed, banner: "已手动导入 LRC 歌词（共 \(parsed.count) 行）")
     }
 
-    /// 手动指定歌名和歌手重新搜索歌词
+    /// 手动指定歌名和歌手重新搜索歌词（不会被下一次系统轮询覆盖）
     func manualSearchLyrics(title: String, artist: String) {
         let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let a = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        let cacheKey = Self.lyricCacheKey(title: t, artist: a)
-        lyricCache.removeValue(forKey: cacheKey)
+
+        let manualKey = Self.lyricCacheKey(title: t, artist: a)
+        lyricMemoryCache.removeValue(forKey: manualKey)
+        LyricDiskCache.remove(key: manualKey)
+
+        // 同时记到原曲目的缓存键下，下次同一首歌自动使用修正后的歌词
+        let aliasKey: String? = (!itemLyricsKey.isEmpty && itemLyricsKey != manualKey) ? itemLyricsKey : nil
+
         currentSong.title = t
         if !a.isEmpty { currentSong.artist = a }
-        lastTrackedSongKey = "manual|\(currentSong.title)|\(currentSong.artist)"
-        lines = [LyricLine(timestamp: 0, text: "正在重新搜索《\(t)》歌词...")]
-        currentLineIndex = 0
-        islandLineIndex = 0
-        lastSyncedLineIndex = -1
-        lastSyncedIslandLineIndex = -1
-        pushUpdate(force: true, reloadWidget: false)
-        scheduleWidgetFallbackReload()
-        let expectedKey = lastTrackedSongKey
-        lyricFetchTask?.cancel()
-        lyricFetchTask = Task {
-            await fetchSyncedLyricsWithBackgroundProtection(
-                title: t,
-                artist: a,
-                duration: currentSong.duration,
-                expectedSongKey: expectedKey
-            )
-        }
+        startLyricsLoad(title: t, artist: a, duration: currentSong.duration, aliasKey: aliasKey, bypassCache: true)
     }
 
     private func configurePlaybackAudioSession() {
@@ -792,10 +873,11 @@ final class LyricEngine: NSObject, ObservableObject {
                 guard let self else { return }
                 switch status {
                 case .authorized:
-                    self.statusBanner = "已连接 Apple Music"
                     self.setupSystemMusicNotificationsIfNeeded()
                     self.startTimerIfNeeded()
-                    self.pollAppleMusic()
+                    guard self.sourceMode == .appleMusic else { return }
+                    self.statusBanner = "已连接 Apple Music"
+                    self.syncWithSystemPlayer(ignoreSuppression: true)
                     if self.isPlaying || self.liveActivityManager.isActive {
                         self.backgroundKeeper.ensureActive()
                     }
@@ -806,274 +888,725 @@ final class LyricEngine: NSObject, ObservableObject {
         }
     }
 
-    private func pollAppleMusic() {
+    /// 稳定的曲目身份：优先使用「歌名 + 歌手」，避免切歌瞬间 persistentID / playbackStoreID 闪变导致重复触发切歌
+    private static func trackIdentity(title: String, artist: String, item: MPMediaItem) -> String {
+        if !title.isEmpty {
+            return "am|\(title.lowercased())|\(artist.lowercased())"
+        }
+        return "am|pid:\(item.persistentID)|sid:\(item.playbackStoreID)"
+    }
+
+    /// 与系统播放器校准（默认每 0.5s 一次，或在系统通知 / 补检时触发）。
+    /// 歌词推进本身不依赖这里：系统时间卡住时本地时钟继续走，只在检测到真实跳变时才对齐。
+    private func syncWithSystemPlayer(ignoreSuppression: Bool = false) {
+        let now = lyricMonotonicNow()
+        if !ignoreSuppression && now < systemSyncSuppressedUntil { return }
+        lastSystemSyncUptime = now
+
         let player = MPMusicPlayerController.systemMusicPlayer
         guard let item = player.nowPlayingItem else {
-            // 切歌间隙 nowPlayingItem 可能短暂为 nil，防抖 1.5s 避免误判暂停
-            if nilNowPlayingSince == nil {
-                nilNowPlayingSince = Date()
-            } else if Date().timeIntervalSince(nilNowPlayingSince!) >= 1.5 {
-                if isPlaying {
-                    isPlaying = false
-                    pushUpdate(force: true)
-                }
-                statusBanner = "当前未检测到 Apple Music 正在播放"
-            }
-            return
-        }
-        nilNowPlayingSince = nil
-
-        let title = item.title ?? "未知歌曲"
-        let artist = item.artist ?? ""
-        let rawDuration = item.playbackDuration
-        let safeDuration = (rawDuration.isFinite && rawDuration > 0 && rawDuration < 86400)
-            ? rawDuration
-            : max(currentSong.duration, 180)
-
-        let queueIndex = player.indexOfNowPlayingItem
-        let songKey = "\(item.persistentID)|\(item.playbackStoreID)|\(title)|\(artist)"
-
-        let now = Date()
-        let elapsedWall = now.timeIntervalSince(lastPollWallDate)
-        lastPollWallDate = now
-
-        let wasPlaying = isPlaying
-        let previousTime = currentTime
-
-        let newIsPlaying = (player.playbackState == .playing)
-        let rawTime = player.currentPlaybackTime
-        let rawTimeValid = rawTime.isFinite && rawTime >= 0 && rawTime < 86400
-        let clampedRaw = rawTimeValid ? min(rawTime, safeDuration) : previousTime
-
-        // 本地单调平滑时钟：若 systemMusicPlayer.currentPlaybackTime 在后台短暂卡在旧缓存值，
-        // 利用本地单调时钟继续丝滑推进（最多 3.5s），一旦检测到真实跳变/拖拽则立即对齐锚点！
-        let safeTime: TimeInterval
-        if newIsPlaying {
-            let systemClockAdvanced = rawTimeValid && abs(clampedRaw - lastRawSystemTime) > 0.005
-            if systemClockAdvanced {
-                lastRawSystemTime = clampedRaw
-                lastRawSystemTimeAdvancedAt = now
-            }
-
-            if let anchorWall = playbackAnchorWallDate, wasPlaying {
-                let predicted = min(max(0, playbackAnchorSongTime + now.timeIntervalSince(anchorWall)), safeDuration)
-                if systemClockAdvanced {
-                    if abs(clampedRaw - predicted) > 0.45 {
-                        // 发生拖拽或真实缓冲校正：立即对齐真实时间
-                        playbackAnchorWallDate = now
-                        playbackAnchorSongTime = clampedRaw
-                        safeTime = clampedRaw
-                    } else {
-                        // 轻微平滑校准，避免 0.1s~0.3s 抖动来回跳词
-                        let blended = predicted * 0.35 + clampedRaw * 0.65
-                        playbackAnchorWallDate = now
-                        playbackAnchorSongTime = blended
-                        safeTime = blended
+            // 切歌间隙 nowPlayingItem 可能短暂为 nil，防抖 1.5s
+            if let since = nilItemSinceUptime {
+                if now - since >= 1.5 {
+                    if isPlaying {
+                        isPlaying = false
+                        setClock(clockTime(), running: false)
+                        currentTime = clockTime()
+                        pushUpdate(force: true)
                     }
-                } else if now.timeIntervalSince(lastRawSystemTimeAdvancedAt) <= 3.5 {
-                    // systemMusicPlayer IPC 短暂未更新，依靠平滑锚点精准推进，杜绝歌词卡慢！
-                    safeTime = predicted
-                } else {
-                    playbackAnchorWallDate = now
-                    playbackAnchorSongTime = clampedRaw
-                    safeTime = clampedRaw
+                    statusBanner = "当前未检测到 Apple Music 正在播放"
                 }
             } else {
-                playbackAnchorWallDate = now
-                playbackAnchorSongTime = clampedRaw
-                safeTime = clampedRaw
+                nilItemSinceUptime = now
+            }
+            return
+        }
+        nilItemSinceUptime = nil
+
+        let title = (item.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = (item.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDuration = item.playbackDuration
+        // 切歌瞬间若系统返回空占位元数据，等待补检而不误闪“未知歌曲”
+        if title.isEmpty && artist.isEmpty && (!rawDuration.isFinite || rawDuration <= 0) {
+            scheduleFollowUpSyncs(ignoreSuppression: true)
+            return
+        }
+        let duration = (rawDuration.isFinite && rawDuration > 0 && rawDuration < 86_400)
+            ? rawDuration
+            : max(currentSong.duration, 180)
+        let identity = Self.trackIdentity(title: title, artist: artist, item: item)
+        let state = player.playbackState
+        let systemPlaying = (state == .playing)
+        let rawTime = player.currentPlaybackTime
+        let rawValid = rawTime.isFinite && rawTime >= 0 && rawTime < 86_400
+
+        if identity != currentItemIdentity {
+            handleSystemTrackChange(
+                identity: identity,
+                title: title.isEmpty ? "未知歌曲" : title,
+                artist: artist,
+                duration: duration,
+                rawTime: rawTime,
+                rawValid: rawValid,
+                state: state
+            )
+            return
+        }
+
+        let durationChanged = abs(currentSong.duration - duration) > 2.0
+        if abs(currentSong.duration - duration) > 1.0 {
+            currentSong.duration = duration
+        }
+
+        // 播放状态 0.6s 防抖：Apple Music 切歌 / 缓冲时会短暂报告暂停，不能据此冻结小组件时间轴
+        let wasPlaying = isPlaying
+        var newPlaying = wasPlaying
+        if systemPlaying {
+            notPlayingSinceUptime = nil
+            newPlaying = true
+        } else if wasPlaying {
+            let since = notPlayingSinceUptime ?? now
+            notPlayingSinceUptime = since
+            if now - since >= Self.pauseDebounce {
+                newPlaying = false
             }
         } else {
-            playbackAnchorWallDate = nil
-            playbackAnchorSongTime = clampedRaw
-            lastRawSystemTime = clampedRaw
-            safeTime = clampedRaw
+            notPlayingSinceUptime = nil
         }
 
-        isPlaying = newIsPlaying
-        currentTime = safeTime
+        let clockBefore = clockTime()
+        var timelineJumped = false
 
-        // 无条件维持后台音频保活，确保切到桌面或锁屏后自动切歌时 App 依然活着
-        if liveActivityManager.isActive || newIsPlaying {
-            backgroundKeeper.ensureActive()
-        }
+        // 切歌后 2.5s 内若系统仍吐出上一首曲末的陈旧时间戳，坚决忽略，防止新歌歌词被拉到结尾卡死
+        let isStalePrevTrackTime = rawValid
+            && (now - trackChangeUptime) < 2.5
+            && rawTime > 5.0
+            && (abs(rawTime - previousTrackClockTime) < 8.0
+                || (previousTrackDuration > 10 && rawTime >= previousTrackDuration - 8.0))
 
-        // 检测歌曲播完时间轴回绕（例如从曲末跳回 0s，但 systemMusicPlayer 尚未刷新 nowPlayingItem）
-        let wrappedFromSongEnd = previousTime > max(8.0, currentSong.duration - 6.0) && safeTime < 3.5
-        if wrappedFromSongEnd && songKey == lastTrackedSongKey {
-            scheduleFollowUpAppleMusicPolls()
-        }
-
-        let songChanged = (songKey != lastTrackedSongKey) || (queueIndex != NSNotFound && lastNowPlayingIndex != NSNotFound && queueIndex != lastNowPlayingIndex && title != currentSong.title)
-        let playStateChanged = (newIsPlaying != wasPlaying)
-        let didScrubInAppleMusic = newIsPlaying && wasPlaying && elapsedWall > 0 && elapsedWall < 2.5
-            && abs(safeTime - (previousTime + elapsedWall)) > 1.8
-
-        if songChanged {
-            lastTrackedSongKey = songKey
-            lastNowPlayingIndex = queueIndex
-            playbackAnchorWallDate = newIsPlaying ? now : nil
-            playbackAnchorSongTime = safeTime
-            lastRawSystemTime = safeTime
-            lastRawSystemTimeAdvancedAt = now
-            lastReloadedWidgetStartDate = nil
-            currentSong = SongMetadata(title: title, artist: artist.isEmpty ? "未知歌手" : artist, duration: safeDuration)
-            currentLineIndex = 0
-            islandLineIndex = 0
-            lastSyncedLineIndex = -1
-            lastSyncedIslandLineIndex = -1
-            pendingWidgetFallbackTask?.cancel()
-
-            // 若缓存已命中，立即切歌且一次刷新小组件
-            let cacheKey = Self.lyricCacheKey(title: title, artist: artist)
-            if let cached = lyricCache[cacheKey], !cached.isEmpty {
-                applyFetchedLyrics(cached, for: cacheKey, sourceName: "缓存", expectedSongKey: songKey)
-                return
+        if newPlaying {
+            if rawValid && !isStalePrevTrackTime {
+                let clampedRaw = min(rawTime, duration)
+                let rawAdvanced = abs(rawTime - lastRawSystemTime) > 0.01
+                if !clockRunning {
+                    setClock(clampedRaw, running: true)
+                    lastRawSystemTime = rawTime
+                } else if rawAdvanced {
+                    lastRawSystemTime = rawTime
+                    let drift = clampedRaw - clockBefore
+                    if drift > 1.0 || drift < -1.5 {
+                        // 真实跳变（拖动进度 / 单曲循环回到开头）：立即对齐
+                        setClock(clampedRaw, running: true)
+                        timelineJumped = true
+                    } else if abs(drift) > 0.08 {
+                        // 小幅偏差平滑修正，避免歌词来回跳
+                        setClock(clockBefore + drift * 0.4, running: true)
+                    }
+                }
+                // 系统时间没变化 = IPC 返回了缓存值：继续按本地时钟推进，绝不冻结
+            } else if !clockRunning {
+                setClock(clockBefore, running: true)
             }
 
-            // 灵动岛立即展示新歌名，小组件等待真实歌词落盘后一次性刷新（不浪费小组件后台刷新配额）
-            lines = [LyricLine(timestamp: 0, text: "正在为《\(title)》匹配同步歌词...")]
-            pushUpdate(force: true, reloadWidget: false)
-            scheduleWidgetFallbackReload()
-
-            let expectedKey = songKey
-            lyricFetchTask?.cancel()
-            lyricFetchTask = Task {
-                await fetchSyncedLyricsWithBackgroundProtection(
-                    title: title,
-                    artist: artist,
-                    duration: safeDuration,
-                    expectedSongKey: expectedKey
-                )
+            // 曲末时间轴回绕但 nowPlayingItem 尚未刷新：追加补检
+            if rawValid && !isStalePrevTrackTime && rawTime < 3.0 && clockBefore > max(8.0, duration - 6.0) {
+                scheduleFollowUpSyncs(ignoreSuppression: true)
             }
-            return
-        }
-
-        lastNowPlayingIndex = queueIndex
-
-        if abs(currentSong.duration - safeDuration) > 1.0 {
-            currentSong.duration = safeDuration
-        }
-
-        // 累计漂移自动校准：若流媒体起播缓冲导致小组件时间轴与当前真实播放时刻偏差 > 0.45s，自动重校准一次
-        var widgetDrifted = false
-        if newIsPlaying, let widgetStart = lastReloadedWidgetStartDate, lines.count >= 2 {
-            let currentStart = now.addingTimeInterval(-safeTime)
-            if abs(currentStart.timeIntervalSince(widgetStart)) > 0.45
-                && now.timeIntervalSince(lastWidgetReloadDate) >= 4.0 {
-                widgetDrifted = true
+        } else {
+            let pausedAt = (rawValid && !isStalePrevTrackTime) ? min(rawTime, duration) : clockBefore
+            if clockRunning || abs(pausedAt - clockAnchorSongTime) > 0.3 {
+                if abs(pausedAt - clockBefore) > 1.5 { timelineJumped = true }
+                setClock(pausedAt, running: false)
+            }
+            if rawValid && !isStalePrevTrackTime {
+                lastRawSystemTime = rawTime
             }
         }
 
-        if playStateChanged || didScrubInAppleMusic || wrappedFromSongEnd || widgetDrifted {
+        if newPlaying != wasPlaying {
+            isPlaying = newPlaying
+            if newPlaying { backgroundKeeper.ensureActive() }
+        }
+        currentTime = clockTime()
+
+        if newPlaying != wasPlaying || timelineJumped || durationChanged {
             updateLineIndices(suppressPush: true)
             pushUpdate(force: true)
-            return
-        }
-
-        updateLineIndices(suppressPush: false)
-    }
-
-    /// 兜底：若搜词超过 2.5s 仍未完成，先刷新一次小组件展示新歌名，避免小组件残留上一首
-    private func scheduleWidgetFallbackReload() {
-        pendingWidgetFallbackTask?.cancel()
-        pendingWidgetFallbackTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled, let self else { return }
-            self.syncToSharedStoreAndWidget(forceWidgetReload: true)
         }
     }
 
-    // MARK: - 精准多源搜词（带后台任务保护）
+    private func handleSystemTrackChange(
+        identity: String,
+        title: String,
+        artist: String,
+        duration: TimeInterval,
+        rawTime: TimeInterval,
+        rawValid: Bool,
+        state: MPMusicPlaybackState
+    ) {
+        let now = lyricMonotonicNow()
+        let hadPreviousTrack = !currentItemIdentity.isEmpty
+        let wasPlaying = isPlaying
+        let clockBefore = clockTime()
+        let prevDuration = currentSong.duration
+
+        currentItemIdentity = identity
+        itemLyricsKey = Self.lyricCacheKey(title: title, artist: artist)
+        previousTrackClockTime = clockBefore
+        previousTrackDuration = prevDuration
+        trackChangeUptime = now
+
+        let systemPlaying = (state == .playing)
+        // 若上一首正在播放，切歌瞬间的短暂 paused/stopped/interrupted 同样走 0.6s 防抖，不提前冻结时间轴
+        let newPlaying = systemPlaying || wasPlaying
+        notPlayingSinceUptime = (newPlaying && !systemPlaying) ? now : nil
+
+        // 使用未裁剪的 rawTime 判定陈旧曲末时间戳（防止新歌时长短于旧歌时 min(rawTime, duration) 漏判）
+        let isStalePrevTime = hadPreviousTrack && rawValid && rawTime > 5.0
+            && (rawTime >= clockBefore - 3.0 || (prevDuration > 10 && rawTime >= prevDuration - 8.0))
+        let start: TimeInterval = (!rawValid || isStalePrevTime) ? 0 : min(rawTime, duration)
+
+        currentSong = SongMetadata(title: title, artist: artist.isEmpty ? "未知歌手" : artist, duration: duration)
+        if isPlaying != newPlaying { isPlaying = newPlaying }
+        setClock(start, running: newPlaying)
+        // 统一记录未裁剪的 rawTime，与 syncWithSystemPlayer 保持同一尺度
+        lastRawSystemTime = rawValid ? rawTime : -1
+        currentTime = start
+
+        if newPlaying { backgroundKeeper.ensureActive() }
+        scheduleFollowUpSyncs(ignoreSuppression: true)
+        startLyricsLoad(title: title, artist: artist, duration: duration)
+    }
+
+    // MARK: - 歌词加载（并行竞速 + 内存 / 磁盘缓存）
 
     private static func lyricCacheKey(title: String, artist: String) -> String {
         "\(title.lowercased())|\(artist.lowercased())"
     }
 
-    private func fetchSyncedLyricsWithBackgroundProtection(
+    private func startLyricsLoad(
         title: String,
         artist: String,
         duration: TimeInterval,
-        expectedSongKey: String
-    ) async {
-        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
-        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "LyricIslandFetchLyrics") {
-            if bgTaskID != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTaskID)
-                bgTaskID = .invalid
+        aliasKey: String? = nil,
+        bypassCache: Bool = false
+    ) {
+        lyricFetchTask?.cancel()
+        let requestID = UUID()
+        lyricsRequestID = requestID
+        let key = Self.lyricCacheKey(title: title, artist: artist)
+        currentLyricsKey = key
+        currentLyricsAliasKey = aliasKey
+        currentLineIndex = 0
+        islandLineIndex = 0
+        lastSyncedLineIndex = -1
+        lastSyncedIslandLineIndex = -1
+
+        if !bypassCache, let cached = lyricMemoryCache[key], !cached.isEmpty {
+            applyLyrics(cached, sourceName: "缓存", requestID: requestID)
+            return
+        }
+
+        if !bypassCache, let disk = LyricDiskCache.loadSync(key: key), !disk.isEmpty {
+            lyricMemoryCache[key] = disk
+            applyLyrics(disk, sourceName: "本地缓存", requestID: requestID)
+            return
+        }
+
+        let displayTitle = title.isEmpty ? currentSong.title : title
+        lyricsReady = false
+        placeholderNextLine = "正在匹配同步歌词…"
+        lines = [LyricLine(timestamp: 0, text: "♪ \(displayTitle)")]
+        statusBanner = "正在匹配《\(displayTitle)》同步歌词…"
+        updateLineIndices(suppressPush: true)
+        // 灵动岛立即切换新歌标题；小组件立即落盘但延迟 1.4s 刷新，避免快搜命中时白耗一次小组件配额
+        pushUpdate(force: true, widgetReload: .deferredPlaceholder)
+
+        lyricFetchTask = Task { [weak self] in
+            let bgID = self?.beginBackgroundTask("LyricIslandFetchLyrics") ?? .invalid
+            defer {
+                if bgID != .invalid { UIApplication.shared.endBackgroundTask(bgID) }
+            }
+
+            let result = await LyricSearchService.search(title: title, artist: artist, duration: duration)
+
+            guard let self else { return }
+            if let result {
+                self.lyricMemoryCache[key] = result.lines
+            }
+            guard !Task.isCancelled, self.lyricsRequestID == requestID else { return }
+
+            if let result {
+                self.applyLyrics(result.lines, sourceName: result.sourceName, requestID: requestID)
+            } else {
+                self.applyLyricsNotFound(title: displayTitle, requestID: requestID)
             }
         }
-        defer {
-            if bgTaskID != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTaskID)
-                bgTaskID = .invalid
+    }
+
+    private func beginBackgroundTask(_ name: String) -> UIBackgroundTaskIdentifier {
+        var identifier: UIBackgroundTaskIdentifier = .invalid
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
+            if identifier != .invalid {
+                UIApplication.shared.endBackgroundTask(identifier)
+                identifier = .invalid
             }
         }
-
-        await fetchSyncedLyrics(title: title, artist: artist, duration: duration, expectedSongKey: expectedSongKey)
+        return identifier
     }
 
-    private func fetchSyncedLyrics(title: String, artist: String, duration: TimeInterval, expectedSongKey: String) async {
-        let cacheKey = Self.lyricCacheKey(title: title, artist: artist)
-        if let cached = lyricCache[cacheKey], !cached.isEmpty {
-            applyFetchedLyrics(cached, for: cacheKey, sourceName: "缓存", expectedSongKey: expectedSongKey)
-            return
+    private func applyLyrics(_ parsed: [LyricLine], sourceName: String, requestID: UUID) {
+        guard requestID == lyricsRequestID, !parsed.isEmpty else { return }
+        lyricMemoryCache[currentLyricsKey] = parsed
+        if sourceName != "缓存" && sourceName != "本地缓存" {
+            LyricDiskCache.save(parsed, key: currentLyricsKey)
         }
-
-        let cleanTitle = Self.normalizeQuery(title)
-        let cleanArtist = artist == "本地音乐" || artist == "未知歌手" ? "" : Self.normalizeQuery(artist)
-
-        if let netease = await fetchFromNetEase(title: cleanTitle, artist: cleanArtist, duration: duration) {
-            applyFetchedLyrics(netease, for: cacheKey, sourceName: "网易云", expectedSongKey: expectedSongKey)
-            return
+        if let alias = currentLyricsAliasKey {
+            lyricMemoryCache[alias] = parsed
+            LyricDiskCache.save(parsed, key: alias)
         }
-
-        if let gqb = await fetchFromGequbao(title: cleanTitle, artist: cleanArtist) {
-            applyFetchedLyrics(gqb, for: cacheKey, sourceName: "歌曲宝", expectedSongKey: expectedSongKey)
-            return
-        }
-
-        if let lrcapi = await fetchFromLrcApi(title: cleanTitle, artist: cleanArtist) {
-            applyFetchedLyrics(lrcapi, for: cacheKey, sourceName: "LrcAPI", expectedSongKey: expectedSongKey)
-            return
-        }
-
-        if let lrclib = await fetchFromLRCLIB(title: cleanTitle, artist: cleanArtist, duration: duration) {
-            applyFetchedLyrics(lrclib, for: cacheKey, sourceName: "LRCLIB", expectedSongKey: expectedSongKey)
-            return
-        }
-
-        guard !Task.isCancelled, lastTrackedSongKey == expectedSongKey else { return }
-        pendingWidgetFallbackTask?.cancel()
-        self.statusBanner = "未匹配到精准歌词，可点「换词」手动搜索"
-        self.lines = [LyricLine(timestamp: 0, text: "\(title)（未找到匹配歌词，可点换词或导入 LRC）")]
-        self.lastSyncedLineIndex = -1
-        self.lastSyncedIslandLineIndex = -1
-        self.pushUpdate(force: true)
-    }
-
-    private func resolveLyricsFromAllSources(title: String, artist: String, duration: TimeInterval) async -> [LyricLine]? {
-        let cleanTitle = Self.normalizeQuery(title)
-        let cleanArtist = artist == "本地音乐" || artist == "未知歌手" ? "" : Self.normalizeQuery(artist)
-        if let netease = await fetchFromNetEase(title: cleanTitle, artist: cleanArtist, duration: duration) { return netease }
-        if let gqb = await fetchFromGequbao(title: cleanTitle, artist: cleanArtist) { return gqb }
-        if let lrcapi = await fetchFromLrcApi(title: cleanTitle, artist: cleanArtist) { return lrcapi }
-        if let lrclib = await fetchFromLRCLIB(title: cleanTitle, artist: cleanArtist, duration: duration) { return lrclib }
-        return nil
-    }
-
-    private func applyFetchedLyrics(_ parsed: [LyricLine], for cacheKey: String, sourceName: String, expectedSongKey: String) {
-        lyricCache[cacheKey] = parsed
-        guard !Task.isCancelled, lastTrackedSongKey == expectedSongKey else { return }
-        pendingWidgetFallbackTask?.cancel()
         let widgetHint = SharedLyricStore.isAppGroupAvailable ? "" : " · 未检测到AppGroup"
-        self.statusBanner = "已同步歌词（\(sourceName)，\(parsed.count)行）\(widgetHint)"
-        self.lines = parsed
-        self.lastSyncedLineIndex = -1
-        self.lastSyncedIslandLineIndex = -1
-        self.updateLineIndices(suppressPush: true)
-        self.pushUpdate(force: true)
+        applyResolvedLyrics(parsed, banner: "已同步歌词（\(sourceName)，\(parsed.count)行）\(widgetHint)")
     }
+
+    private func applyResolvedLyrics(_ parsed: [LyricLine], banner: String) {
+        lyricsReady = true
+        placeholderNextLine = nil
+        lines = parsed
+        lastSyncedLineIndex = -1
+        lastSyncedIslandLineIndex = -1
+        statusBanner = banner
+        updateLineIndices(suppressPush: true)
+        pushUpdate(force: true, widgetReload: .important)
+    }
+
+    private func applyLyricsNotFound(title: String, requestID: UUID) {
+        guard requestID == lyricsRequestID else { return }
+        lyricsReady = true
+        placeholderNextLine = "未匹配到歌词 · 可在 App 内换词"
+        lines = [LyricLine(timestamp: 0, text: "♪ \(title)")]
+        lastSyncedLineIndex = -1
+        lastSyncedIslandLineIndex = -1
+        statusBanner = "未匹配到精准歌词，可点「换词」手动搜索"
+        updateLineIndices(suppressPush: true)
+        pushUpdate(force: true, widgetReload: .important)
+    }
+
+    // MARK: - 定时驱动（10Hz 本地时钟 + 2Hz 系统校准）
+
+    private func startTimerIfNeeded() {
+        guard dispatchTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(15))
+        timer.setEventHandler { [weak self] in
+            Task { @MainActor in
+                self?.tick()
+            }
+        }
+        timer.resume()
+        dispatchTimer = timer
+    }
+
+    private func tick() {
+        let now = lyricMonotonicNow()
+
+        if now - lastCommandPollUptime >= 1.0 {
+            lastCommandPollUptime = now
+            handlePendingWidgetCommand()
+        }
+
+        switch sourceMode {
+        case .appleMusic:
+            if now - lastSystemSyncUptime >= Self.systemSyncInterval {
+                syncWithSystemPlayer()
+            }
+            let t = clockTime()
+            if abs(t - currentTime) > 0.001 {
+                currentTime = t
+            }
+        case .localMusic:
+            if let player = localAudioPlayer {
+                let wasPlaying = isPlaying
+                let playing = player.isPlaying
+                if playing != wasPlaying { isPlaying = playing }
+                currentTime = player.currentTime
+                setClock(player.currentTime, running: playing)
+                prefetchNextLocalTrackLyricsIfNeeded()
+                if playing != wasPlaying {
+                    updateNowPlayingInfo()
+                    updateLineIndices(suppressPush: true)
+                    pushUpdate(force: true)
+                }
+            }
+        }
+
+        updateLineIndices(suppressPush: false)
+
+        if now - lastWatchdogUptime >= 2.0 {
+            lastWatchdogUptime = now
+            runWatchdogs(now: now)
+        }
+    }
+
+    private func runWatchdogs(now: TimeInterval) {
+        // 1. 灵动岛掉线（被系统重置 / App 重启）后自动重新接管
+        if !liveActivityManager.isActive {
+            if liveActivityManager.attachToExistingActivity() {
+                pushUpdate(force: true, widgetReload: .skip)
+            }
+        }
+
+        // 2. 后台保活巡检
+        if sourceMode == .appleMusic && (liveActivityManager.isActive || isPlaying) {
+            backgroundKeeper.ensureActive()
+        }
+
+        // 3. 长间奏心跳（25s 无更新时补发一次）
+        if liveActivityManager.isActive && isPlaying
+            && Date().timeIntervalSince(liveActivityManager.lastUpdateDate) >= 25.0 {
+            liveActivityManager.update(state: makeActivityState(), force: true)
+        }
+
+        // 4. 小组件时间轴漂移校准
+        if isPlaying, lyricsReady, lines.count >= 2, let widgetStart = lastReloadedWidgetStartDate {
+            let currentStart = Date().addingTimeInterval(-clockTime())
+            if abs(currentStart.timeIntervalSince(widgetStart)) > 0.45
+                && now - lastWidgetReloadUptime >= 4.0 {
+                requestWidgetReload(important: false)
+            }
+        }
+
+        // 5. 播放中每 10s 落盘一次快照，保证小组件自发刷新时读到准确数据
+        if isPlaying && now - lastSnapshotSaveUptime >= 10.0 {
+            saveSnapshot()
+        }
+    }
+
+    private func matchedLineIndex(for targetTime: TimeInterval) -> Int {
+        guard !lines.isEmpty else { return 0 }
+        var matched = 0
+        for (idx, line) in lines.enumerated() {
+            if line.timestamp <= targetTime {
+                matched = idx
+            } else {
+                break
+            }
+        }
+        return matched
+    }
+
+    private func updateLineIndices(suppressPush: Bool = false) {
+        guard !lines.isEmpty else { return }
+
+        let userOffset = appearance.lyricOffset.isFinite ? appearance.lyricOffset : 0.0
+        let appMatched = matchedLineIndex(for: max(0, currentTime + userOffset + Self.appLeadTime))
+        let islandMatched = matchedLineIndex(for: max(0, currentTime + userOffset + Self.liveActivityLeadTime))
+
+        if currentLineIndex != appMatched { currentLineIndex = appMatched }
+        islandLineIndex = islandMatched
+
+        let appChanged = (appMatched != lastSyncedLineIndex)
+        let islandChanged = (islandMatched != lastSyncedIslandLineIndex)
+        if appChanged { lastSyncedLineIndex = appMatched }
+        if islandChanged { lastSyncedIslandLineIndex = islandMatched }
+
+        guard !suppressPush else { return }
+
+        if islandChanged && liveActivityManager.isActive {
+            liveActivityManager.update(state: makeActivityState(), force: false)
+        }
+        if appChanged {
+            onLyricChanged?(currentLineText, nextLineText, isPlaying, appearance)
+        }
+    }
+
+    // MARK: - 状态分发
+
+    func pushUpdate(force: Bool, widgetReload: WidgetReloadKind? = nil) {
+        if liveActivityManager.isActive {
+            liveActivityManager.update(state: makeActivityState(), force: force)
+        }
+        onLyricChanged?(currentLineText, nextLineText, isPlaying, appearance)
+
+        switch widgetReload ?? (force ? .normal : .skip) {
+        case .skip:
+            break
+        case .deferredPlaceholder:
+            saveSnapshot()
+            scheduleDeferredPlaceholderReload()
+        case .normal:
+            requestWidgetReload(important: false)
+        case .important:
+            requestWidgetReload(important: true)
+        case .immediate:
+            widgetReloadTask?.cancel()
+            widgetConfirmTask?.cancel()
+            performWidgetReload()
+        }
+    }
+
+    private func makeActivityState() -> LyricActivityAttributes.ContentState {
+        LyricActivityAttributes.ContentState(
+            songTitle: currentSong.title,
+            artist: currentSong.artist,
+            currentLine: islandLineText,
+            nextLine: islandNextLineText,
+            isPlaying: isPlaying,
+            progress: progress,
+            accentColorHex: appearance.accentColorHex
+        )
+    }
+
+    private func makeSnapshot() -> SharedLyricSnapshot {
+        let position = clockTime()
+        let startDate: Date? = isPlaying ? Date().addingTimeInterval(-position) : nil
+        return SharedLyricSnapshot(
+            songTitle: currentSong.title,
+            artist: currentSong.artist,
+            currentLine: currentLineText,
+            nextLine: nextLineText,
+            isPlaying: isPlaying,
+            progress: safeDuration > 0 ? min(max(position / safeDuration, 0), 1) : 0,
+            duration: safeDuration,
+            playbackStartDate: startDate,
+            lines: Array(lines.prefix(300)),
+            accentColorHex: appearance.accentColorHex,
+            lyricOffset: appearance.lyricOffset,
+            updatedAt: Date(),
+            lyricsReady: lyricsReady
+        )
+    }
+
+    private func saveSnapshot() {
+        let snapshot = makeSnapshot()
+        lastSnapshotSaveUptime = lyricMonotonicNow()
+        snapshotQueue.async {
+            SharedLyricStore.save(snapshot)
+        }
+    }
+
+    /// 搜索中占位延迟刷新：若 1.4s 内歌词还未返回，再刷新小组件显示“正在匹配”，否则直接等歌词到位一次刷完
+    private func scheduleDeferredPlaceholderReload() {
+        widgetReloadTask?.cancel()
+        widgetConfirmTask?.cancel()
+        widgetReloadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard !Task.isCancelled, let self, !self.lyricsReady else { return }
+            self.performWidgetReload()
+        }
+    }
+
+    /// 小组件刷新：合并切歌瞬间连发的状态变化，每首歌通常仅消耗 1 次后台配额；
+    /// 仅当刚在 1.5s 内刷过一次（例如先刷了“正在匹配”占位）时，追加一次 2.4s 确认刷新防止被系统合并丢弃。
+    private func requestWidgetReload(important: Bool) {
+        saveSnapshot()
+        let hadRecentReload = (lyricMonotonicNow() - lastWidgetReloadUptime) < 1.5
+        let delayNs: UInt64 = important ? 250_000_000 : 300_000_000
+
+        widgetReloadTask?.cancel()
+        widgetReloadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self else { return }
+            self.performWidgetReload()
+        }
+
+        if important && hadRecentReload {
+            widgetConfirmTask?.cancel()
+            widgetConfirmTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_400_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.performWidgetReload()
+            }
+        }
+    }
+
+    private func performWidgetReload() {
+        let snapshot = makeSnapshot()
+        let now = lyricMonotonicNow()
+        lastWidgetReloadUptime = now
+        lastSnapshotSaveUptime = now
+        lastReloadedWidgetStartDate = snapshot.playbackStartDate
+        let kind = Self.widgetKind
+        snapshotQueue.async {
+            SharedLyricStore.save(snapshot)
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
+    }
+}
+
+extension LyricEngine: AVAudioPlayerDelegate {
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let handleFinish: @MainActor () -> Void = { [weak self] in
+            guard let self, player === self.localAudioPlayer else { return }
+            let bgID = self.beginBackgroundTask("LyricIslandLocalAutoNext")
+            defer {
+                if bgID != .invalid { UIApplication.shared.endBackgroundTask(bgID) }
+            }
+
+            if self.localTracks.count > 1 {
+                self.playNextTrack()
+            } else {
+                self.isPlaying = false
+                self.currentTime = 0
+                self.setClock(0, running: false)
+                self.updateNowPlayingInfo()
+                self.pushUpdate(force: true)
+            }
+        }
+
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                handleFinish()
+            }
+        } else {
+            Task { @MainActor in
+                handleFinish()
+            }
+        }
+    }
+}
+
+// MARK: - 歌词磁盘缓存（重复播放的歌曲 0ms 出词）
+
+enum LyricDiskCache {
+    private static let ioQueue = DispatchQueue(label: "com.lyricisland.lyriccache", qos: .utility)
+
+    private static var directory: URL? {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("LyricCache", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private static func fileURL(for key: String) -> URL? {
+        guard !key.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory?.appendingPathComponent("\(digest).json")
+    }
+
+    static func loadSync(key: String) -> [LyricLine]? {
+        guard let url = fileURL(for: key),
+              let data = try? Data(contentsOf: url),
+              let lines = try? JSONDecoder().decode([LyricLine].self, from: data),
+              !lines.isEmpty else {
+            return nil
+        }
+        return lines
+    }
+
+    static func load(key: String) async -> [LyricLine]? {
+        loadSync(key: key)
+    }
+
+    static func save(_ lines: [LyricLine], key: String) {
+        guard !lines.isEmpty, !key.isEmpty else { return }
+        ioQueue.async {
+            guard let url = fileURL(for: key),
+                  let data = try? JSONEncoder().encode(lines) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    static func remove(key: String) {
+        ioQueue.async {
+            guard let url = fileURL(for: key) else { return }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
+// MARK: - 多源歌词搜索（后台线程并行竞速）
+
+struct LyricSearchResult {
+    let lines: [LyricLine]
+    let sourceName: String
+}
+
+private enum LyricSearchEvent {
+    case source(Int, [LyricLine]?)
+    case grace
+    case timeout
+}
+
+/// 4 个歌词源同时发起请求：优先级 网易云 > 歌曲宝 > LrcAPI > LRCLIB。
+/// 高优先级源命中立即返回；低优先级源先命中时最多再等 1.2s 给高优先级源；整体 9s 超时。
+/// 全部在后台线程执行，HTML / JSON 解析不再阻塞主线程的歌词计时。
+enum LyricSearchService {
+    private static let sourceNames = ["网易云", "歌曲宝", "LrcAPI", "LRCLIB"]
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 9
+        config.waitsForConnectivity = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    static func search(title: String, artist: String, duration: TimeInterval) async -> LyricSearchResult? {
+        let cleanTitle = normalizeQuery(title)
+        guard !cleanTitle.isEmpty else { return nil }
+        let cleanArtist = (artist == "本地音乐" || artist == "未知歌手") ? "" : normalizeQuery(artist)
+
+        return await withTaskGroup(of: LyricSearchEvent.self) { group -> LyricSearchResult? in
+            group.addTask { .source(0, await fetchFromNetEase(title: cleanTitle, artist: cleanArtist, duration: duration)) }
+            group.addTask { .source(1, await fetchFromGequbao(title: cleanTitle, artist: cleanArtist)) }
+            group.addTask { .source(2, await fetchFromLrcApi(title: cleanTitle, artist: cleanArtist)) }
+            group.addTask { .source(3, await fetchFromLRCLIB(title: cleanTitle, artist: cleanArtist, duration: duration)) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 9_000_000_000)
+                return .timeout
+            }
+
+            var finished = Set<Int>()
+            var successes: [Int: [LyricLine]] = [:]
+            var graceScheduled = false
+
+            while let event = await group.next() {
+                switch event {
+                case .source(let index, let lines):
+                    finished.insert(index)
+                    if let lines, !lines.isEmpty {
+                        successes[index] = lines
+                    }
+                    if let bestIndex = successes.keys.min(), let bestLines = successes[bestIndex] {
+                        let higherPriorityDone = (0..<bestIndex).allSatisfy { finished.contains($0) }
+                        if higherPriorityDone {
+                            group.cancelAll()
+                            return LyricSearchResult(lines: bestLines, sourceName: sourceNames[bestIndex])
+                        }
+                        if !graceScheduled {
+                            graceScheduled = true
+                            group.addTask {
+                                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                                return .grace
+                            }
+                        }
+                    } else if finished.count == sourceNames.count {
+                        group.cancelAll()
+                        return nil
+                    }
+                case .grace, .timeout:
+                    group.cancelAll()
+                    if let bestIndex = successes.keys.min(), let bestLines = successes[bestIndex] {
+                        return LyricSearchResult(lines: bestLines, sourceName: sourceNames[bestIndex])
+                    }
+                    if case .timeout = event { return nil }
+                }
+            }
+
+            if let bestIndex = successes.keys.min(), let bestLines = successes[bestIndex] {
+                return LyricSearchResult(lines: bestLines, sourceName: sourceNames[bestIndex])
+            }
+            return nil
+        }
+    }
+
+    // MARK: 工具
 
     private static func normalizeQuery(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1125,7 +1658,7 @@ final class LyricEngine: NSObject, ObservableObject {
         return score
     }
 
-    private func makeRequest(url: URL, referer: String? = nil) -> URLRequest {
+    private static func makeRequest(url: URL, referer: String? = nil) -> URLRequest {
         var req = URLRequest(url: url, timeoutInterval: 5.0)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
         req.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
@@ -1135,17 +1668,16 @@ final class LyricEngine: NSObject, ObservableObject {
         return req
     }
 
-    // MARK: - 源 1：网易云音乐
-    private func fetchFromNetEase(title: String, artist: String, duration: TimeInterval) async -> [LyricLine]? {
+    // MARK: 源 1：网易云音乐（歌名 + 歌手 + 时长评分）
+    private static func fetchFromNetEase(title: String, artist: String, duration: TimeInterval) async -> [LyricLine]? {
         guard let searchURL = URL(string: "https://music.163.com/api/search/get/web") else { return nil }
         var req = makeRequest(url: searchURL, referer: "https://music.163.com/")
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let query = artist.isEmpty ? title : "\(title) \(artist)"
-        let encoded = Self.formURLEncode(query)
-        req.httpBody = "s=\(encoded)&type=1&limit=10&offset=0".data(using: .utf8)
+        req.httpBody = "s=\(formURLEncode(query))&type=1&limit=10&offset=0".data(using: .utf8)
 
-        guard let (searchData, _) = try? await URLSession.shared.data(for: req),
+        guard let (searchData, _) = try? await session.data(for: req),
               let root = try? JSONSerialization.jsonObject(with: searchData) as? [String: Any],
               let result = root["result"] as? [String: Any],
               let songs = result["songs"] as? [[String: Any]],
@@ -1156,7 +1688,7 @@ final class LyricEngine: NSObject, ObservableObject {
         let ranked: [(song: [String: Any], score: Int)] = songs.compactMap { song in
             let name = song["name"] as? String ?? ""
             let artistNames = (song["artists"] as? [[String: Any]])?.compactMap { $0["name"] as? String }.joined(separator: " ") ?? ""
-            var score = Self.matchScore(candidateTitle: name, candidateArtist: artistNames, targetTitle: title, targetArtist: artist)
+            var score = matchScore(candidateTitle: name, candidateArtist: artistNames, targetTitle: title, targetArtist: artist)
             if duration > 10, let durMs = song["duration"] as? Double {
                 let diff = abs(durMs / 1000.0 - duration)
                 if diff <= 5 { score += 30 }
@@ -1167,9 +1699,10 @@ final class LyricEngine: NSObject, ObservableObject {
         }.sorted { $0.score > $1.score }
 
         for item in ranked.prefix(3) {
+            if Task.isCancelled { return nil }
             guard let songId = item.song["id"] as? Int,
                   let lyricURL = URL(string: "https://music.163.com/api/song/lyric?id=\(songId)&lv=1&tv=-1"),
-                  let (lyricData, _) = try? await URLSession.shared.data(for: makeRequest(url: lyricURL, referer: "https://music.163.com/")),
+                  let (lyricData, _) = try? await session.data(for: makeRequest(url: lyricURL, referer: "https://music.163.com/")),
                   let lyricJSON = try? JSONSerialization.jsonObject(with: lyricData) as? [String: Any],
                   let lrcDict = lyricJSON["lrc"] as? [String: Any],
                   let lrcText = lrcDict["lyric"] as? String,
@@ -1184,12 +1717,12 @@ final class LyricEngine: NSObject, ObservableObject {
         return nil
     }
 
-    // MARK: - 源 2：歌曲宝
-    private func fetchFromGequbao(title: String, artist: String) async -> [LyricLine]? {
+    // MARK: 源 2：歌曲宝（严格匹配链接标题与歌手）
+    private static func fetchFromGequbao(title: String, artist: String) async -> [LyricLine]? {
         let query = artist.isEmpty ? title : "\(title) \(artist)"
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let searchURL = URL(string: "https://www.gequbao.com/s/\(encoded)"),
-              let (data, _) = try? await URLSession.shared.data(for: makeRequest(url: searchURL, referer: "https://www.gequbao.com/")),
+              let (data, _) = try? await session.data(for: makeRequest(url: searchURL, referer: "https://www.gequbao.com/")),
               let html = String(data: data, encoding: .utf8) else {
             return nil
         }
@@ -1225,14 +1758,14 @@ final class LyricEngine: NSObject, ObservableObject {
             candidates.append((mid, score))
         }
 
-        let sortedCandidates = candidates.sorted { $0.score > $1.score }
-        for cand in sortedCandidates.prefix(3) {
+        for cand in candidates.sorted(by: { $0.score > $1.score }).prefix(3) {
+            if Task.isCancelled { return nil }
             guard let detailURL = URL(string: "https://www.gequbao.com/music/\(cand.id)"),
-                  let (detailData, _) = try? await URLSession.shared.data(for: makeRequest(url: detailURL, referer: searchURL.absoluteString)),
+                  let (detailData, _) = try? await session.data(for: makeRequest(url: detailURL, referer: searchURL.absoluteString)),
                   let detailHTML = String(data: detailData, encoding: .utf8) else {
                 continue
             }
-            if let lrcRaw = Self.extractGequbaoLRC(from: detailHTML) {
+            if let lrcRaw = extractGequbaoLRC(from: detailHTML) {
                 let parsed = LRCParser.parse(lrcRaw)
                 if parsed.count >= 3 {
                     return parsed
@@ -1268,15 +1801,15 @@ final class LyricEngine: NSObject, ObservableObject {
         return cleaned.contains("[") ? cleaned : nil
     }
 
-    // MARK: - 源 3：LrcAPI
-    private func fetchFromLrcApi(title: String, artist: String) async -> [LyricLine]? {
+    // MARK: 源 3：LrcAPI
+    private static func fetchFromLrcApi(title: String, artist: String) async -> [LyricLine]? {
         var comp = URLComponents(string: "https://api.lrc.cx/lyrics")
         comp?.queryItems = [
             URLQueryItem(name: "title", value: title),
             URLQueryItem(name: "artist", value: artist)
         ]
         guard let url = comp?.url,
-              let (data, response) = try? await URLSession.shared.data(for: makeRequest(url: url)),
+              let (data, response) = try? await session.data(for: makeRequest(url: url)),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let lrcText = String(data: data, encoding: .utf8),
               !lrcText.isEmpty else {
@@ -1286,204 +1819,21 @@ final class LyricEngine: NSObject, ObservableObject {
         return parsed.count >= 3 ? parsed : nil
     }
 
-    // MARK: - 源 4：LRCLIB
-    private func fetchFromLRCLIB(title: String, artist: String, duration: TimeInterval) async -> [LyricLine]? {
+    // MARK: 源 4：LRCLIB
+    private static func fetchFromLRCLIB(title: String, artist: String, duration: TimeInterval) async -> [LyricLine]? {
         var getComp = URLComponents(string: "https://lrclib.net/api/get")
         getComp?.queryItems = [
             URLQueryItem(name: "track_name", value: title),
             URLQueryItem(name: "artist_name", value: artist),
             URLQueryItem(name: "duration", value: String(Int(duration)))
         ]
-        if let url = getComp?.url,
-           let (data, _) = try? await URLSession.shared.data(for: makeRequest(url: url)),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let synced = json["syncedLyrics"] as? String, !synced.isEmpty {
-            let parsed = LRCParser.parse(synced)
-            if !parsed.isEmpty { return parsed }
+        guard let url = getComp?.url,
+              let (data, _) = try? await session.data(for: makeRequest(url: url)),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let synced = json["syncedLyrics"] as? String, !synced.isEmpty else {
+            return nil
         }
-        return nil
-    }
-
-    // MARK: - 高精度后台定时驱动（DispatchSourceTimer 100ms）
-
-    private func startTimerIfNeeded() {
-        guard dispatchTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(15))
-        timer.setEventHandler { [weak self] in
-            Task { @MainActor in
-                self?.tick()
-            }
-        }
-        timer.resume()
-        dispatchTimer = timer
-    }
-
-    private func tick() {
-        handlePendingWidgetCommand()
-
-        if sourceMode == .appleMusic {
-            pollAppleMusic()
-        } else if let player = localAudioPlayer {
-            let wasPlaying = isPlaying
-            isPlaying = player.isPlaying
-            currentTime = player.currentTime
-            prefetchNextLocalTrackLyricsIfNeeded()
-            if isPlaying != wasPlaying {
-                updateNowPlayingInfo()
-                updateLineIndices(suppressPush: true)
-                pushUpdate(force: true)
-                return
-            }
-            updateLineIndices(suppressPush: false)
-        }
-
-        // 仅在长间奏超过 25s 无更新时发送极低频心跳，不浪费 ActivityKit 刷新配额
-        if liveActivityManager.isActive && isPlaying {
-            if Date().timeIntervalSince(liveActivityManager.lastUpdateDate) >= 25.0 {
-                liveActivityManager.update(state: makeActivityState(), force: true)
-            }
-        }
-    }
-
-    private func matchedLineIndex(for targetTime: TimeInterval) -> Int {
-        guard !lines.isEmpty else { return 0 }
-        var matched = 0
-        for (idx, line) in lines.enumerated() {
-            if line.timestamp <= targetTime {
-                matched = idx
-            } else {
-                break
-            }
-        }
-        return matched
-    }
-
-    private func updateLineIndices(suppressPush: Bool = false) {
-        guard !lines.isEmpty else { return }
-
-        let userOffset = appearance.lyricOffset.isFinite ? appearance.lyricOffset : 0.0
-        let appMatched = matchedLineIndex(for: max(0, currentTime + userOffset + 0.10))
-        let islandMatched = matchedLineIndex(for: max(0, currentTime + userOffset + Self.liveActivityLeadTime))
-
-        currentLineIndex = appMatched
-        islandLineIndex = islandMatched
-
-        let appChanged = (appMatched != lastSyncedLineIndex)
-        let islandChanged = (islandMatched != lastSyncedIslandLineIndex)
-
-        if appChanged {
-            lastSyncedLineIndex = appMatched
-        }
-        if islandChanged {
-            lastSyncedIslandLineIndex = islandMatched
-        }
-
-        guard !suppressPush else { return }
-
-        if islandChanged && liveActivityManager.isActive {
-            liveActivityManager.update(state: makeActivityState(), force: false)
-        }
-        if appChanged {
-            onLyricChanged?(currentLineText, nextLineText, isPlaying, appearance)
-            syncToSharedStoreAndWidget(forceWidgetReload: false)
-        }
-    }
-
-    func pushUpdate(force: Bool, reloadWidget: Bool? = nil) {
-        let state = makeActivityState()
-        if liveActivityManager.isActive {
-            liveActivityManager.update(state: state, force: force)
-        }
-        onLyricChanged?(currentLineText, nextLineText, isPlaying, appearance)
-        let shouldReloadWidget = reloadWidget ?? force
-        syncToSharedStoreAndWidget(forceWidgetReload: shouldReloadWidget)
-    }
-
-    private func makeActivityState() -> LyricActivityAttributes.ContentState {
-        LyricActivityAttributes.ContentState(
-            songTitle: currentSong.title,
-            artist: currentSong.artist,
-            currentLine: islandLineText,
-            nextLine: islandNextLineText,
-            isPlaying: isPlaying,
-            progress: progress,
-            accentColorHex: appearance.accentColorHex
-        )
-    }
-
-    private func syncToSharedStoreAndWidget(forceWidgetReload: Bool) {
-        let safeTime = currentTime.isFinite ? max(0, currentTime) : 0
-        let safeDuration = (currentSong.duration.isFinite && currentSong.duration > 0) ? currentSong.duration : 180
-        let startDate: Date? = isPlaying ? Date().addingTimeInterval(-safeTime) : nil
-        let persistedLines = Array(lines.prefix(250))
-
-        let snapshot = SharedLyricSnapshot(
-            songTitle: currentSong.title,
-            artist: currentSong.artist,
-            currentLine: currentLineText,
-            nextLine: nextLineText,
-            isPlaying: isPlaying,
-            progress: progress,
-            duration: safeDuration,
-            playbackStartDate: startDate,
-            lines: persistedLines,
-            accentColorHex: appearance.accentColorHex,
-            lyricOffset: appearance.lyricOffset,
-            updatedAt: Date()
-        )
-        SharedLyricStore.save(snapshot)
-
-        if forceWidgetReload {
-            let reloadKey = "\(currentSong.title)|\(currentSong.artist)|\(isPlaying)|\(persistedLines.count)|\(appearance.accentColorHex)|\(appearance.lyricOffset)"
-            let now = Date()
-            if reloadKey != lastWidgetReloadKey || now.timeIntervalSince(lastWidgetReloadDate) >= 0.8 {
-                lastWidgetReloadKey = reloadKey
-                lastWidgetReloadDate = now
-                lastReloadedWidgetStartDate = startDate
-                WidgetCenter.shared.reloadTimelines(ofKind: "LyricHomeWidget")
-            }
-        }
-    }
-}
-
-extension LyricEngine: AVAudioPlayerDelegate {
-    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        // 同步执行切歌并持有后台任务断言，绝不给系统在两首歌切换间隙挂起进程的机会
-        let handleFinish: @MainActor () -> Void = { [weak self] in
-            guard let self, player === self.localAudioPlayer else { return }
-            var bgID: UIBackgroundTaskIdentifier = .invalid
-            bgID = UIApplication.shared.beginBackgroundTask(withName: "LyricIslandLocalAutoNext") {
-                if bgID != .invalid {
-                    UIApplication.shared.endBackgroundTask(bgID)
-                    bgID = .invalid
-                }
-            }
-            defer {
-                if bgID != .invalid {
-                    UIApplication.shared.endBackgroundTask(bgID)
-                    bgID = .invalid
-                }
-            }
-
-            if self.localTracks.count > 1 {
-                self.playNextTrack()
-            } else {
-                self.isPlaying = false
-                self.currentTime = 0
-                self.updateNowPlayingInfo()
-                self.pushUpdate(force: true)
-            }
-        }
-
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                handleFinish()
-            }
-        } else {
-            Task { @MainActor in
-                handleFinish()
-            }
-        }
+        let parsed = LRCParser.parse(synced)
+        return parsed.isEmpty ? nil : parsed
     }
 }

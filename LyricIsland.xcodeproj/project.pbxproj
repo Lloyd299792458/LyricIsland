@@ -10,6 +10,7 @@
 		3269B9914D2BF3A260CB4DD4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 536BE11354EF3B4FB16A9564 /* Assets.xcassets */; };
 		6D3101049F1DCC3A0AD5953A /* LyricIslandApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0400163D1D212DD926B71257 /* LyricIslandApp.swift */; };
 		CF399B9311999435930995DA /* BackgroundAudioKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98D1153A2F5B714CD1D2B668 /* BackgroundAudioKeeper.swift */; };
+		B8E4A1C2D3F5467890AB12CD /* BackgroundLocationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D390B1C2E4356789FA01BC /* BackgroundLocationService.swift */; };
 		420123DCF795CD3C6D526C64 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 498A694DADCF74B0C1526BCC /* LiveActivityManager.swift */; };
 		2C8E8039F24392725DEDDBA8 /* LyricEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17F4600E7FD5A86C23F20AFB /* LyricEngine.swift */; };
 		FE8D7CBD2F0941793EC7CFF6 /* PiPLyricController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C8575CB7F613FBD2948AE6C /* PiPLyricController.swift */; };
@@ -57,6 +58,7 @@
 		536BE11354EF3B4FB16A9564 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0400163D1D212DD926B71257 /* LyricIslandApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricIslandApp.swift; sourceTree = "<group>"; };
 		98D1153A2F5B714CD1D2B668 /* BackgroundAudioKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundAudioKeeper.swift; sourceTree = "<group>"; };
+		A7D390B1C2E4356789FA01BC /* BackgroundLocationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundLocationService.swift; sourceTree = "<group>"; };
 		498A694DADCF74B0C1526BCC /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
 		17F4600E7FD5A86C23F20AFB /* LyricEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricEngine.swift; sourceTree = "<group>"; };
 		9C8575CB7F613FBD2948AE6C /* PiPLyricController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiPLyricController.swift; sourceTree = "<group>"; };
@@ -131,6 +133,7 @@
 			isa = PBXGroup;
 			children = (
 				98D1153A2F5B714CD1D2B668 /* BackgroundAudioKeeper.swift */,
+				A7D390B1C2E4356789FA01BC /* BackgroundLocationService.swift */,
 				498A694DADCF74B0C1526BCC /* LiveActivityManager.swift */,
 				17F4600E7FD5A86C23F20AFB /* LyricEngine.swift */,
 				9C8575CB7F613FBD2948AE6C /* PiPLyricController.swift */,
@@ -272,6 +275,7 @@
 			files = (
 				6D3101049F1DCC3A0AD5953A /* LyricIslandApp.swift in Sources */,
 				CF399B9311999435930995DA /* BackgroundAudioKeeper.swift in Sources */,
+				B8E4A1C2D3F5467890AB12CD /* BackgroundLocationService.swift in Sources */,
 				420123DCF795CD3C6D526C64 /* LiveActivityManager.swift in Sources */,
 				2C8E8039F24392725DEDDBA8 /* LyricEngine.swift in Sources */,
 				FE8D7CBD2F0941793EC7CFF6 /* PiPLyricController.swift in Sources */,
@@ -353,7 +357,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = LyricIslandApp/LyricIslandApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LyricIslandApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -361,7 +365,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.1;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -378,7 +382,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = LyricIslandApp/LyricIslandApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LyricIslandApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -386,7 +390,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.1;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -403,7 +407,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = LyricIslandWidget/LyricIslandWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LyricIslandWidget/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -412,7 +416,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -429,7 +433,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = LyricIslandWidget/LyricIslandWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LyricIslandWidget/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -438,7 +442,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lyricisland.app.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

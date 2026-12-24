@@ -2,14 +2,16 @@ import ActivityKit
 import Foundation
 
 /// 管理灵动岛 (Dynamic Island) 与锁屏实时活动 (Live Activity) 的生命周期
-/// 关键稳定性修复：
-/// 1) 始终传入 staleDate: nil 与 relevanceScore: 100，避免展开收起或与其他媒体活动共存时被系统降权/过期冻结。
-/// 2) 每次 activity.update(content) 均附带 1.8s 超时看门狗，彻底杜绝单次 XPC 阻塞导致整个更新队列永久死锁。
-/// 3) 去除多余延迟并对相同歌词去重，显著降低刷新延迟同时避免触发系统限流。
+/// - 始终 staleDate: nil + relevanceScore: 100，避免被系统降权 / 判为过期冻结。
+/// - 单次 XPC 更新 1.4s 超时放行，且同时在途的更新最多 2 个，不会无限堆积。
+/// - 开启完成后自动补发最新状态；掉线后可被引擎看门狗重新接管。
 @MainActor
 final class LiveActivityManager: ObservableObject {
     @Published private(set) var isActive: Bool = false
     @Published private(set) var statusMessage: String = "未开启"
+
+    /// 由引擎提供最新歌词状态，用于开启完成后的补发
+    var stateProvider: (@MainActor () -> LyricActivityAttributes.ContentState?)?
 
     private var currentActivity: Activity<LyricActivityAttributes>?
     private var stateMonitorTask: Task<Void, Never>?
@@ -18,6 +20,7 @@ final class LiveActivityManager: ObservableObject {
     private var pendingForce: Bool = false
     private var lastSentFingerprint: String = ""
     private var revisionCounter: UInt64 = 1
+    private var inFlightUpdates: Int = 0
     private(set) var lastUpdateDate: Date = .distantPast
     private var isTransitioning: Bool = false
 
@@ -30,81 +33,97 @@ final class LiveActivityManager: ObservableObject {
         updateTask?.cancel()
     }
 
-    /// App 重启或回到前台时自动恢复接管仍在运行的灵动岛活动，并清理多余实例
-    func attachToExistingActivity() {
+    private func setStatus(active: Bool, message: String) {
+        if isActive != active { isActive = active }
+        if statusMessage != message { statusMessage = message }
+    }
+
+    /// 接管系统中仍在运行的实时活动（App 重启 / 回到前台 / 看门狗巡检时调用）
+    @discardableResult
+    func attachToExistingActivity() -> Bool {
+        guard !isTransitioning else { return isActive }
+
         let all = Activity<LyricActivityAttributes>.activities
         let liveOnes = all.filter { $0.activityState == .active || $0.activityState == .stale }
 
-        if let primary = liveOnes.first {
-            currentActivity = primary
-            isActive = true
-            statusMessage = "灵动岛歌词运行中"
-            observeState(of: primary)
+        guard let primary = liveOnes.first else {
+            currentActivity = nil
+            setStatus(active: false, message: statusMessage == "已关闭" ? "已关闭" : "未开启")
+            return false
+        }
 
-            let extras = all.filter { $0.id != primary.id }
-            if !extras.isEmpty {
-                Task {
-                    for extra in extras {
-                        await extra.end(nil, dismissalPolicy: .immediate)
-                    }
+        let isNewAttach = currentActivity?.id != primary.id
+        currentActivity = primary
+        setStatus(active: true, message: "灵动岛歌词运行中")
+        if isNewAttach {
+            lastSentFingerprint = ""
+            observeState(of: primary)
+        }
+
+        let extras = liveOnes.filter { $0.id != primary.id }
+        if !extras.isEmpty {
+            Task {
+                for extra in extras {
+                    await extra.end(nil, dismissalPolicy: .immediate)
                 }
             }
-        } else {
-            currentActivity = nil
-            isActive = false
-            statusMessage = "未开启"
         }
+        return true
     }
 
     func start(song: SongMetadata, state: LyricActivityAttributes.ContentState) {
         guard !isTransitioning else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            statusMessage = "请在系统设置中允许实时活动"
+            setStatus(active: false, message: "请在系统设置中允许实时活动")
             return
         }
 
         isTransitioning = true
-        statusMessage = "正在开启灵动岛..."
+        setStatus(active: isActive, message: "正在开启灵动岛...")
 
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isTransitioning = false }
 
             self.updateTask?.cancel()
             self.updateTask = nil
             self.pendingState = nil
+            self.pendingForce = false
             self.stateMonitorTask?.cancel()
             self.stateMonitorTask = nil
             self.lastSentFingerprint = ""
+            self.inFlightUpdates = 0
 
             for existing in Activity<LyricActivityAttributes>.activities {
                 await existing.end(nil, dismissalPolicy: .immediate)
             }
             self.currentActivity = nil
 
-            var initialState = state
+            var initialState = self.stateProvider?() ?? state
             self.revisionCounter &+= 1
             initialState.revision = self.revisionCounter
-
-            let attributes = LyricActivityAttributes()
             let content = ActivityContent(state: initialState, staleDate: nil, relevanceScore: 100)
 
             do {
                 let created = try Activity.request(
-                    attributes: attributes,
+                    attributes: LyricActivityAttributes(),
                     content: content,
                     pushType: nil
                 )
                 self.currentActivity = created
-                self.isActive = true
                 self.lastUpdateDate = Date()
                 self.lastSentFingerprint = Self.fingerprint(of: initialState)
-                self.statusMessage = "灵动岛歌词运行中"
+                self.setStatus(active: true, message: "灵动岛歌词运行中")
                 self.observeState(of: created)
+                self.isTransitioning = false
+
+                // 开启过程中歌词可能已推进，立即补发一次最新状态（内容相同会被去重）
+                if let latest = self.stateProvider?() {
+                    self.update(state: latest, force: false)
+                }
             } catch {
                 self.currentActivity = nil
-                self.isActive = false
-                self.statusMessage = "开启失败: \(error.localizedDescription)"
+                self.setStatus(active: false, message: "开启失败: \(error.localizedDescription)")
+                self.isTransitioning = false
             }
         }
     }
@@ -113,17 +132,16 @@ final class LiveActivityManager: ObservableObject {
         guard !isTransitioning else { return }
 
         guard resolveLiveActivity() != nil else {
-            isActive = false
-            statusMessage = "未开启"
+            setStatus(active: false, message: statusMessage == "已关闭" ? "已关闭" : "未开启")
             return
         }
 
         let fp = Self.fingerprint(of: state)
-        if !force && fp == lastSentFingerprint {
+        if !force && fp == lastSentFingerprint && pendingState == nil {
             return
         }
 
-        isActive = true
+        setStatus(active: true, message: "灵动岛歌词运行中")
         pendingState = state
         if force {
             pendingForce = true
@@ -141,27 +159,45 @@ final class LiveActivityManager: ObservableObject {
                 self.pendingForce = false
 
                 guard let target = self.resolveLiveActivity() else {
-                    self.isActive = false
-                    self.statusMessage = "未开启"
+                    self.setStatus(active: false, message: "未开启")
                     break
                 }
 
-                // 仅对极短突发（<60ms）做合并，绝不人为增加切词延迟
+                // 仅合并极短突发（<60ms），不人为增加切词延迟
                 let elapsed = Date().timeIntervalSince(self.lastUpdateDate)
                 if !isForced && elapsed < 0.06 {
-                    let waitNs = UInt64((0.06 - elapsed) * 1_000_000_000)
-                    try? await Task.sleep(nanoseconds: waitNs)
+                    try? await Task.sleep(nanoseconds: UInt64((0.06 - elapsed) * 1_000_000_000))
                     if Task.isCancelled { break }
                 }
 
-                var stamped = nextState
+                // 同时在途更新最多 2 个；若 3s 内仍未完成，视为系统丢弃回调，重置计数继续发送
+                var waited: TimeInterval = 0
+                while self.inFlightUpdates >= 2 && waited < 3.0 {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    waited += 0.08
+                    if Task.isCancelled { return }
+                }
+                if self.inFlightUpdates >= 2 {
+                    self.inFlightUpdates = 0
+                }
+
+                // 等待期间若有更新的状态到达，直接发送最新的
+                var stamped = self.pendingState ?? nextState
+                if self.pendingState != nil {
+                    self.pendingState = nil
+                    self.pendingForce = false
+                }
                 self.revisionCounter &+= 1
                 stamped.revision = self.revisionCounter
 
                 let content = ActivityContent(state: stamped, staleDate: nil, relevanceScore: 100)
-
-                // 真正的非阻塞看门狗：单次 XPC 更新最多等待 1.4s，超时立即放行队列防止延迟堆积
-                await Self.updateWithTimeout(activity: target, content: content, timeoutSeconds: 1.4)
+                self.inFlightUpdates += 1
+                await Self.updateWithTimeout(activity: target, content: content, timeoutSeconds: 1.4) { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.inFlightUpdates = max(0, self.inFlightUpdates - 1)
+                    }
+                }
                 self.lastUpdateDate = Date()
                 self.lastSentFingerprint = Self.fingerprint(of: stamped)
             }
@@ -175,48 +211,57 @@ final class LiveActivityManager: ObservableObject {
         updateTask?.cancel()
         updateTask = nil
         pendingState = nil
+        pendingForce = false
         lastSentFingerprint = ""
+        inFlightUpdates = 0
         stateMonitorTask?.cancel()
         stateMonitorTask = nil
 
-        let all = Activity<LyricActivityAttributes>.activities
-        for activity in all {
+        for activity in Activity<LyricActivityAttributes>.activities {
             await activity.end(
                 ActivityContent(state: activity.content.state, staleDate: nil),
                 dismissalPolicy: .immediate
             )
         }
         currentActivity = nil
-        isActive = false
-        statusMessage = "已关闭"
+        setStatus(active: false, message: "已关闭")
     }
 
     private static func fingerprint(of state: LyricActivityAttributes.ContentState) -> String {
         "\(state.songTitle)|\(state.artist)|\(state.currentLine)|\(state.nextLine)|\(state.isPlaying)|\(state.accentColorHex)"
     }
 
-    /// 真正的非阻塞超时保护：旧版 withTaskGroup 会等待不可取消的 activity.update 返回才退出，
-    /// 改用 withCheckedContinuation + 一次性原语锁，超时 1.5s 立即释放队列，彻底杜绝更新卡顿或死锁。
+    private final class OnceGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return false }
+            finished = true
+            return true
+        }
+    }
+
+    /// 非阻塞超时：超时后立即放行队列，真正完成时再回调 onActualCompletion
     private static func updateWithTimeout(
         activity: Activity<LyricActivityAttributes>,
         content: ActivityContent<LyricActivityAttributes.ContentState>,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        onActualCompletion: @escaping @Sendable () -> Void
     ) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let lock = NSLock()
-            var finished = false
+            let gate = OnceGate()
             let finishOnce: @Sendable () -> Void = {
-                lock.lock()
-                let shouldResume = !finished
-                finished = true
-                lock.unlock()
-                if shouldResume {
+                if gate.claim() {
                     continuation.resume()
                 }
             }
 
             Task.detached(priority: .userInitiated) {
                 await activity.update(content)
+                onActualCompletion()
                 finishOnce()
             }
 
@@ -250,12 +295,10 @@ final class LiveActivityManager: ObservableObject {
                 guard let self, self.currentActivity?.id == activityID else { return }
                 switch state {
                 case .active, .stale:
-                    self.isActive = true
-                    self.statusMessage = "灵动岛歌词运行中"
+                    self.setStatus(active: true, message: "灵动岛歌词运行中")
                 case .ended, .dismissed:
                     self.currentActivity = nil
-                    self.isActive = false
-                    self.statusMessage = "已关闭"
+                    self.setStatus(active: false, message: "已关闭")
                     return
                 default:
                     break

@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// 单行带时间戳的歌词
-public struct LyricLine: Identifiable, Codable, Hashable {
+public struct LyricLine: Identifiable, Codable, Hashable, Sendable {
     public let id: UUID
     public let timestamp: TimeInterval
     public let text: String

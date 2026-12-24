@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @EnvironmentObject private var engine: LyricEngine
     @EnvironmentObject private var pipController: PiPLyricController
+    @EnvironmentObject private var locationService: BackgroundLocationService
 
     @State private var showAudioImporter = false
     @State private var showLRCImporter = false
     @State private var showAppearanceSheet = false
     @State private var showManualSearchSheet = false
+    @State private var showLocationSheet = false
     @State private var searchTitleInput = ""
     @State private var searchArtistInput = ""
     @State private var isScrubbing = false
@@ -88,6 +90,10 @@ struct ContentView: View {
                     }
                     .frame(height: 54)
                     .padding(.horizontal)
+
+                    // 后台实时定位状态条（仅 App 内展示，不显示在灵动岛上）
+                    liveLocationCard
+                        .padding(.horizontal)
 
                     // 当前歌曲标题与歌手
                     HStack {
@@ -263,6 +269,10 @@ struct ContentView: View {
                 }
                 .presentationDetents([.medium])
             }
+            .sheet(isPresented: $showLocationSheet) {
+                locationDetailSheet
+                    .presentationDetents([.medium, .large])
+            }
             .sheet(isPresented: $showManualSearchSheet) {
                 NavigationStack {
                     Form {
@@ -432,6 +442,180 @@ struct ContentView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    private var liveLocationCard: some View {
+        HStack(spacing: 10) {
+            Button {
+                showLocationSheet = true
+            } label: {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(locationService.isTrackingEnabled ? accentColor.opacity(0.22) : Color.white.opacity(0.08))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: locationService.isTrackingEnabled ? "location.fill" : "location.slash")
+                            .font(.subheadline)
+                            .foregroundStyle(locationService.isTrackingEnabled ? accentColor : .secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(locationService.snapshot?.displayTitle ?? "实时定位")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if locationService.isTrackingEnabled && locationService.isAnyAuthorized {
+                                Circle()
+                                    .fill(locationService.isAlwaysAuthorized ? Color.green : Color.orange)
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        Text(locationSubtitleText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                if locationService.status == .denied {
+                    locationService.openAppSettings()
+                } else {
+                    locationService.toggleTracking()
+                }
+            } label: {
+                Text(locationActionTitle)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(
+                            locationService.isTrackingEnabled
+                                ? accentColor.opacity(0.24)
+                                : Color.white.opacity(0.1)
+                        )
+                    )
+                    .foregroundStyle(locationService.isTrackingEnabled ? accentColor : .white)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(Color.white.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(
+                            locationService.isTrackingEnabled ? accentColor.opacity(0.35) : .clear,
+                            lineWidth: 1
+                        )
+                )
+        )
+    }
+
+    private var locationSubtitleText: String {
+        if let snap = locationService.snapshot {
+            let timeStr = snap.timestamp.formatted(date: .omitted, time: .standard)
+            return "\(locationService.status.label) · \(timeStr)"
+        }
+        return locationService.status.label
+    }
+
+    private var locationActionTitle: String {
+        if locationService.status == .denied {
+            return "去设置"
+        }
+        return locationService.isTrackingEnabled ? "关闭" : "开启"
+    }
+
+    private var locationDetailSheet: some View {
+        NavigationStack {
+            List {
+                Section("状态") {
+                    LabeledContent("定位状态", value: locationService.status.label)
+                    LabeledContent("后台持续权限", value: locationService.isAlwaysAuthorized ? "已开启（始终允许）" : "未开启")
+                    LabeledContent("本次更新次数", value: "\(locationService.updateCount)")
+                    Toggle("启用后台实时定位", isOn: Binding(
+                        get: { locationService.isTrackingEnabled },
+                        set: { enabled in
+                            if enabled {
+                                locationService.startTracking()
+                            } else {
+                                locationService.stopTracking()
+                            }
+                        }
+                    ))
+                    .tint(accentColor)
+                }
+
+                if locationService.needsAlwaysUpgrade {
+                    Section {
+                        Button("升级为「始终允许」后台定位") {
+                            locationService.requestAlwaysAuthorizationUpgrade()
+                        }
+                        .foregroundStyle(accentColor)
+                    } footer: {
+                        Text("当前仅授权了前台/使用期间定位。如需切到后台后持续稳定更新，请在系统弹窗或设置中选择「始终」。")
+                    }
+                } else if locationService.status == .denied {
+                    Section {
+                        Button("前往系统设置开启定位权限") {
+                            locationService.openAppSettings()
+                        }
+                        .foregroundStyle(accentColor)
+                    }
+                }
+
+                if let snap = locationService.snapshot {
+                    Section("当前位置") {
+                        if !snap.fullAddress.isEmpty {
+                            LabeledContent("详细地址") {
+                                Text(snap.fullAddress)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                        }
+                        if !snap.cityDistrict.isEmpty {
+                            LabeledContent("区域", value: snap.cityDistrict)
+                        }
+                        LabeledContent("经纬度", value: snap.coordinateText)
+                        LabeledContent("海拔高度", value: snap.altitudeText)
+                        LabeledContent("当前速度", value: snap.speedKmhText)
+                        LabeledContent("定位精度", value: snap.accuracyText)
+                        LabeledContent("更新时间", value: snap.timestamp.formatted(date: .numeric, time: .standard))
+                        Button("刷新地址解析") {
+                            locationService.refreshAddressNow()
+                        }
+                        .foregroundStyle(accentColor)
+                    }
+                } else {
+                    Section("当前位置") {
+                        Text("暂无定位数据，开启后台实时定位后将自动获取。")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    Text("说明：此定位功能仅在 App 内实时显示当前位置，不会显示在灵动岛或桌面小组件上。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("实时后台定位")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        showLocationSheet = false
+                    }
+                }
+            }
+        }
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

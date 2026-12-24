@@ -1,15 +1,20 @@
 import AVFoundation
 import Foundation
+import UIKit
 
-/// 后台音频保活器（高可靠性次声波防挂起版）：
-/// 1) 44.1kHz 标准采样率 + 4秒整周期无缝 16Hz 次声波（amplitude=260, volume=0.025 -> ~-74 dBFS，
-///    远低于人耳听觉阈值与手机扬声器频响下限，完全不可闻；但在 16/24-bit 混音中严格非零，
-///    彻底避免旧版 0.64 LSB 被硬件混音量化为全零静音从而被 iOS 挂起后台进程的问题）。
-/// 2) 监听音频打断、音频路由切换及媒体服务重置，且 ensureActive() 无条件恢复保活。
+/// 后台音频保活器：
+/// 1) 44.1kHz 无缝 16Hz 次声波（约 -74 dBFS），人耳与扬声器不可闻，但在数字混音中严格非零，
+///    避免被 iOS 判定为纯静音而挂起后台进程（挂起后灵动岛 / 小组件都会停止刷新）。
+/// 2) 音频被打断（来电 / Siri）时申请后台任务并每秒重试恢复，最多 25 秒，
+///    覆盖系统不发送「打断结束」通知的常见情况。
+@MainActor
 final class BackgroundAudioKeeper {
     private var player: AVAudioPlayer?
     private var isDesiredActive = false
     private var observers: [NSObjectProtocol] = []
+    private var recoveryTimer: Timer?
+    private var recoveryAttempts = 0
+    private var recoveryBackgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     init() {
         let center = NotificationCenter.default
@@ -20,12 +25,22 @@ final class BackgroundAudioKeeper {
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
-                guard let self, self.isDesiredActive else { return }
-                if let info = notification.userInfo,
-                   let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-                   let type = AVAudioSession.InterruptionType(rawValue: typeVal),
-                   type == .ended {
-                    self.start()
+                let typeValue = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                MainActor.assumeIsolated {
+                    guard let self, self.isDesiredActive,
+                          let typeValue,
+                          let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+                    switch type {
+                    case .began:
+                        self.beginInterruptionRecovery()
+                    case .ended:
+                        self.start()
+                        if self.player?.isPlaying == true {
+                            self.stopInterruptionRecovery()
+                        }
+                    @unknown default:
+                        break
+                    }
                 }
             }
         )
@@ -36,8 +51,10 @@ final class BackgroundAudioKeeper {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self, self.isDesiredActive else { return }
-                self.start()
+                MainActor.assumeIsolated {
+                    guard let self, self.isDesiredActive else { return }
+                    self.ensureActive()
+                }
             }
         )
 
@@ -47,9 +64,11 @@ final class BackgroundAudioKeeper {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                guard let self, self.isDesiredActive else { return }
-                self.player = nil
-                self.start()
+                MainActor.assumeIsolated {
+                    guard let self, self.isDesiredActive else { return }
+                    self.player = nil
+                    self.start()
+                }
             }
         )
     }
@@ -75,7 +94,7 @@ final class BackgroundAudioKeeper {
         }
     }
 
-    /// 无条件确保后台保活运行中（修复旧版在重接管实时活动时因 isDesiredActive==false 静默跳过的 Bug）
+    /// 无条件确保后台保活运行中
     func ensureActive() {
         if !isDesiredActive || player == nil || player?.isPlaying == false {
             start()
@@ -84,24 +103,64 @@ final class BackgroundAudioKeeper {
 
     func stop() {
         isDesiredActive = false
+        stopInterruptionRecovery()
         player?.stop()
+    }
+
+    // MARK: - 打断恢复
+
+    private func beginInterruptionRecovery() {
+        if recoveryBackgroundTask == .invalid {
+            recoveryBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "LyricIslandAudioRecovery") { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.stopInterruptionRecovery()
+                }
+            }
+        }
+        recoveryTimer?.invalidate()
+        recoveryAttempts = 0
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.recoveryTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        recoveryTimer = timer
+    }
+
+    private func recoveryTick() {
+        recoveryAttempts += 1
+        guard isDesiredActive else {
+            stopInterruptionRecovery()
+            return
+        }
+        start()
+        if player?.isPlaying == true || recoveryAttempts >= 25 {
+            stopInterruptionRecovery()
+        }
+    }
+
+    private func stopInterruptionRecovery() {
+        recoveryTimer?.invalidate()
+        recoveryTimer = nil
+        recoveryAttempts = 0
+        if recoveryBackgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(recoveryBackgroundTask)
+            recoveryBackgroundTask = .invalid
+        }
     }
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(
-                .playback,
-                mode: .default,
-                options: [.mixWithOthers]
-            )
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
         } catch {
             print("[BackgroundAudioKeeper] AudioSession 配置失败: \(error.localizedDescription)")
         }
     }
 
-    /// 构造 44.1kHz 整周期 16Hz 次声波 PCM WAV（64 个完整周期，无缝循环无爆音、非全零静音、人耳完全不可闻）
+    /// 44.1kHz 整周期 16Hz 次声波 PCM WAV（64 个完整周期，无缝循环、无爆音、非全零）
     private static func makeSubAudibleSineWavData(durationSeconds: Double, sampleRate: UInt32, frequency: Double) -> Data {
         let numChannels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
